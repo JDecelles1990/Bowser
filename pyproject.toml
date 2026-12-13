@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bowser"
+version = "0.1.0"
+description = "Local-first, chromeless Windows 11 desktop browser with Dark Neon Glass UI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.8",
+    "httpx>=0.27",
+    "pydantic>=2.9",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+build = [
+    "pyinstaller>=6.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = '-m "not live_ollama"'
+markers = [
+    "live_ollama: Optional live smoke tests hitting http://127.0.0.1:11434",
+]

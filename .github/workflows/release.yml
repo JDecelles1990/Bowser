@@ -1,0 +1,16 @@
+name: Release Bowser
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: JDecelles1990/.github/.github/workflows/build-windows-desktop.yml@CLI
+    with:
+      app_name: "Bowser"
+      spec_file: "bowser.spec"

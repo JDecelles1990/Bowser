@@ -1,0 +1,236 @@
+"""Pure-Python 3-tier keyboard shortcut registry with hands-off protection."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+_MODIFIER_ORDER = ("Ctrl", "Alt", "Shift")
+_MODIFIER_ALIASES = {
+    "ctrl": "Ctrl",
+    "control": "Ctrl",
+    "alt": "Alt",
+    "shift": "Shift",
+}
+_KEY_ALIASES = {
+    "esc": "Escape",
+    "escape": "Escape",
+    "space": "Space",
+    "tab": "Tab",
+    "backtab": "Tab",
+    "left": "Left",
+    "right": "Right",
+    "up": "Up",
+    "down": "Down",
+    "return": "Return",
+    "enter": "Return",
+}
+
+
+def _normalize_key(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("Shortcut key cannot be empty")
+    lower = cleaned.lower()
+    if lower in _KEY_ALIASES:
+        return _KEY_ALIASES[lower]
+    if len(cleaned) == 1:
+        return cleaned.upper()
+    if lower.startswith("f") and lower[1:].isdigit():
+        return f"F{lower[1:]}"
+    return cleaned[0].upper() + cleaned[1:]
+
+
+@dataclass(frozen=True, slots=True)
+class KeyChord:
+    """Normalized modifier + key combination."""
+
+    modifiers: frozenset[str]
+    key: str
+
+    def __post_init__(self) -> None:
+        normalized_mods = frozenset(
+            _MODIFIER_ALIASES[m.lower()] if m.lower() in _MODIFIER_ALIASES else m
+            for m in self.modifiers
+        )
+        for mod in normalized_mods:
+            if mod not in _MODIFIER_ORDER:
+                raise ValueError(f"Unsupported modifier: {mod!r}")
+        object.__setattr__(self, "modifiers", normalized_mods)
+        object.__setattr__(self, "key", _normalize_key(self.key))
+
+    @classmethod
+    def parse(cls, spec: str) -> KeyChord:
+        """Parse a human-readable chord specification such as 'Ctrl+Shift+T'."""
+        parts = [part.strip() for part in spec.split("+") if part.strip()]
+        if not parts:
+            raise ValueError(f"Invalid shortcut spec: {spec!r}")
+        mods: list[str] = []
+        for token in parts[:-1]:
+            canonical = _MODIFIER_ALIASES.get(token.lower())
+            if canonical is None:
+                raise ValueError(f"Unknown modifier {token!r} in {spec!r}")
+            mods.append(canonical)
+        return cls(modifiers=frozenset(mods), key=parts[-1])
+
+    def display(self) -> str:
+        """Format chord in canonical order (e.g. 'Ctrl+Shift+T')."""
+        ordered = [m for m in _MODIFIER_ORDER if m in self.modifiers]
+        key_label = "Esc" if self.key == "Escape" else self.key
+        return "+".join([*ordered, key_label])
+
+
+@dataclass(frozen=True, slots=True)
+class ShortcutBinding:
+    """Represents a registered keyboard shortcut action."""
+
+    chord: KeyChord
+    action: str
+    tier: int
+    description: str
+
+
+# Explicit hands-off chords that Bowser must never bind or intercept.
+FORBIDDEN_CHORDS: frozenset[KeyChord] = frozenset(
+    {
+        KeyChord.parse("Ctrl+K"),
+        KeyChord.parse("Ctrl+Space"),
+        KeyChord.parse("Alt+Space"),
+        KeyChord.parse("Alt+D"),
+        KeyChord.parse("F8"),
+        KeyChord.parse("F9"),
+        KeyChord.parse("Ctrl+Shift+Space"),
+        *(KeyChord.parse(f"Ctrl+Alt+{digit}") for digit in range(10)),
+    }
+)
+
+PASSTHROUGH_TOGGLE_CHORD = KeyChord.parse("Ctrl+Alt+P")
+PASSTHROUGH_TOGGLE_ACTION = "toggle_passthrough"
+
+
+class ShortcutRegistry:
+    """Single source of truth for Bowser's 3-tier keyboard shortcuts."""
+
+    def __init__(self, *, load_defaults: bool = True) -> None:
+        self._bindings: dict[KeyChord, ShortcutBinding] = {}
+        self._passthrough_enabled: bool = False
+        if load_defaults:
+            self._register_defaults()
+
+    def _register_defaults(self) -> None:
+        # Tier 1: Core Navigation, Tabs, Spotlight & Overview
+        self.register("Ctrl+L", "focus_url_bar", 1, "Open Spotlight URL bar")
+        self.register("Ctrl+T", "new_tab", 1, "Open a new tab in active workspace")
+        self.register("Ctrl+W", "close_tab", 1, "Close the active tab")
+        self.register("Ctrl+Shift+T", "reopen_closed_tab", 1, "Reopen last closed tab")
+        self.register("Ctrl+R", "reload_active_tab", 1, "Reload active tab")
+        self.register("Alt+Left", "nav_back", 1, "Navigate back")
+        self.register("Alt+Right", "nav_forward", 1, "Navigate forward")
+        self.register("Ctrl+Tab", "next_tab", 1, "Cycle to next tab")
+        self.register("Ctrl+Shift+Tab", "prev_tab", 1, "Cycle to previous tab")
+        for idx in range(1, 10):
+            self.register(f"Ctrl+{idx}", f"jump_tab_{idx}", 1, f"Jump to tab {idx}")
+        self.register("Alt+O", "toggle_overview", 1, "Toggle Workspaces & Tabs Overview")
+        self.register("Escape", "dismiss_overlay", 1, "Close Spotlight or return from Overview")
+
+        # Tier 2: Workspaces, Side Pane, Split View & Ephemeral Tasks
+        for idx in range(1, 10):
+            self.register(
+                f"Alt+{idx}",
+                f"switch_workspace_{idx}",
+                2,
+                f"Switch to workspace {idx}",
+            )
+        self.register("Alt+N", "new_ephemeral_workspace", 2, "Create new ephemeral task workspace")
+        self.register("Alt+R", "toggle_side_pane", 2, "Toggle Right Side-App Pane")
+        self.register("Alt+S", "toggle_split_view", 2, "Toggle Split View")
+        self.register("Alt+H", "hibernate_workspace", 2, "Hibernate active workspace")
+
+        # Tier 3: Pass-Through Escape Hatch & Pass 2 Power-User Subsystems
+        self.register("Ctrl+Alt+P", PASSTHROUGH_TOGGLE_ACTION, 3, "Toggle Pass-Through mode")
+        self.register(
+            "Ctrl+Alt+R",
+            "toggle_read_only_shield",
+            3,
+            "Toggle Read-Only Shield for active domain",
+        )
+        self.register(
+            "Ctrl+Alt+M",
+            "toggle_web_memory",
+            3,
+            "Toggle Hybrid Web Memory Drawer",
+        )
+        self.register(
+            "Ctrl+Alt+I",
+            "toggle_ai_popover",
+            3,
+            "Toggle Local Ollama AI Micro-Skills Popover",
+        )
+        self.register(
+            "Ctrl+Alt+S",
+            "capture_sanitized_evidence",
+            3,
+            "Capture sanitized evidence screenshot",
+        )
+        self.register(
+            "Ctrl+Alt+K",
+            "toggle_command_palette",
+            3,
+            "Open Unified Command Palette",
+        )
+
+    @property
+    def passthrough_enabled(self) -> bool:
+        """Return True when pass-through mode is suspending Bowser shortcuts."""
+        return self._passthrough_enabled
+
+    def set_passthrough(self, enabled: bool) -> bool:
+        """Explicitly set pass-through mode and return the new state."""
+        self._passthrough_enabled = bool(enabled)
+        return self._passthrough_enabled
+
+    def toggle_passthrough(self) -> bool:
+        """Toggle pass-through mode and return the new state."""
+        self._passthrough_enabled = not self._passthrough_enabled
+        return self._passthrough_enabled
+
+    def is_forbidden(self, chord: KeyChord | str) -> bool:
+        """Return True if the chord is in the protected hands-off set."""
+        parsed = KeyChord.parse(chord) if isinstance(chord, str) else chord
+        return parsed in FORBIDDEN_CHORDS
+
+    def register(
+        self,
+        chord: KeyChord | str,
+        action: str,
+        tier: int,
+        description: str = "",
+    ) -> ShortcutBinding:
+        """Register a shortcut chord while enforcing hands-off and collision rules."""
+        parsed = KeyChord.parse(chord) if isinstance(chord, str) else chord
+        if parsed in FORBIDDEN_CHORDS:
+            raise ValueError(f"Chord {parsed.display()} is reserved/forbidden and cannot be bound.")
+        existing = self._bindings.get(parsed)
+        if existing is not None and existing.action != action:
+            raise ValueError(
+                f"Chord {parsed.display()} already bound to {existing.action!r}; "
+                f"cannot rebind to {action!r}."
+            )
+        binding = ShortcutBinding(chord=parsed, action=action, tier=tier, description=description)
+        self._bindings[parsed] = binding
+        return binding
+
+    def resolve(self, chord: KeyChord | str) -> str | None:
+        """Resolve a chord to an action name, honoring forbidden and pass-through rules."""
+        parsed = KeyChord.parse(chord) if isinstance(chord, str) else chord
+        if parsed in FORBIDDEN_CHORDS:
+            return None
+        if self._passthrough_enabled:
+            if parsed == PASSTHROUGH_TOGGLE_CHORD:
+                return PASSTHROUGH_TOGGLE_ACTION
+            return None
+        binding = self._bindings.get(parsed)
+        return binding.action if binding is not None else None
+
+    def list_bindings(self) -> list[ShortcutBinding]:
+        """Return all registered bindings sorted by tier then display name."""
+        return sorted(self._bindings.values(), key=lambda b: (b.tier, b.chord.display()))

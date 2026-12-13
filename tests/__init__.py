@@ -1,0 +1,1 @@
+"""Bowser automated test suite."""
