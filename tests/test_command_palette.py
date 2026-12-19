@@ -83,7 +83,7 @@ def test_main_window_command_palette_keyboard_navigation(
 
         # Prefix '>' lists Bowser commands including Capture Sanitized Evidence
         win.command_palette.search_input.setText(">")
-        assert len(win.command_palette.filtered_items) == 8
+        assert len(win.command_palette.filtered_items) == 9
 
         # Arrow Down moves selection, Arrow Up returns, Esc closes
         QTest.keyClick(win.command_palette.search_input, Qt.Key.Key_Down)

@@ -28,9 +28,11 @@ from src.services.ollama_client import OllamaClient
 from src.services.profile_manager import ProfileManager
 from src.services.shield_service import ShieldService
 from src.services.web_memory_service import WebMemoryService
+from src.services.windows_integration import is_windows_startup_enabled
 from src.ui.main_window import MainWindow
 from src.ui.shortcut_filter import GlobalInputFilter
 from src.ui.stub_viewport import StubViewport
+from src.ui.tray_icon import create_bowser_icon
 
 
 def build_viewport_factory(
@@ -122,6 +124,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Enable Chromium GPU acceleration (disabled by default on Windows for driver stability)",
     )
+    parser.add_argument(
+        "--minimized",
+        action="store_true",
+        help="Start minimized to the system tray (used at Windows startup)",
+    )
     return parser.parse_args(argv)
 
 
@@ -174,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     if isinstance(app, QApplication):
         app.setApplicationName(APP_NAME)
+        app.setWindowIcon(create_bowser_icon(64))
 
     ipc_server: BowserSingleInstance | None = None
     if not args.smoke_test:
@@ -208,8 +216,13 @@ def main(argv: list[str] | None = None) -> int:
         data_dir=data_dir,
         ipc_server=ipc_server,
         auto_probe_ollama=not args.smoke_test,
+        enable_tray_icon=not args.smoke_test,
+        enable_global_hotkey=not args.smoke_test,
+        startup_enabled=is_windows_startup_enabled(),
         start_in_overview=args.overview,
     )
+    if isinstance(app, QApplication) and window.tray_icon is not None:
+        app.setQuitOnLastWindowClosed(False)
     if interceptor is not None:
         interceptor.request_blocked.connect(
             window.on_shield_request_blocked,
@@ -225,14 +238,15 @@ def main(argv: list[str] | None = None) -> int:
     input_filter.action_triggered.connect(window.handle_action)
     app.installEventFilter(input_filter)
 
-    window.show()
+    if not (args.minimized and window.tray_icon is not None and inbound_request is None):
+        window.show()
     if inbound_request is not None and not args.smoke_test:
         QTimer.singleShot(0, lambda req=inbound_request: window.open_external_request(req))
 
     if args.smoke_test:
-        QTimer.singleShot(50, window.close)
+        QTimer.singleShot(50, window.quit_application)
     elif args.auto_close_ms > 0:
-        QTimer.singleShot(args.auto_close_ms, window.close)
+        QTimer.singleShot(args.auto_close_ms, window.quit_application)
 
     exit_code = app.exec()
     db.close()

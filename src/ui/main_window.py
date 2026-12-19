@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QSplitter,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -44,10 +45,17 @@ from src.services.ollama_worker import OllamaWorkerManager
 from src.services.profile_manager import ProfileManager
 from src.services.shield_service import ShieldService
 from src.services.web_memory_service import EmbeddingWorker, WebMemoryService
+from src.services.windows_integration import is_windows_startup_enabled, set_windows_startup
 from src.ui.ai_popover import AIPopover
 from src.ui.capture_popover import CapturePopover
 from src.ui.command_palette import CommandPalette
-from src.ui.frameless_win32 import process_native_event
+from src.ui.frameless_win32 import (
+    bring_window_to_front,
+    is_hotkey_native_event,
+    process_native_event,
+    register_global_hotkey,
+    unregister_global_hotkey,
+)
 from src.ui.overlays import (
     EdgeGlowNub,
     RightSideAppPopover,
@@ -59,6 +67,7 @@ from src.ui.overlays import (
 from src.ui.overview_page import OverviewPage
 from src.ui.side_pane import SidePane
 from src.ui.theme import build_stylesheet, clamp_rect_to_screen
+from src.ui.tray_icon import BowserTrayIcon, create_bowser_icon
 from src.ui.web_memory_drawer import WebMemoryDrawer
 
 
@@ -85,6 +94,9 @@ class MainWindow(QMainWindow):
         ipc_server: BowserSingleInstance | None = None,
         auto_probe_ollama: bool = False,
         capture_debounce_ms: int = 1500,
+        enable_tray_icon: bool = False,
+        enable_global_hotkey: bool = False,
+        startup_enabled: bool = False,
         clock_ms: Callable[[], float] = _monotonic_ms,
         start_in_overview: bool = False,
         parent: QWidget | None = None,
@@ -117,8 +129,13 @@ class MainWindow(QMainWindow):
         self._last_ai_selected_text: str | None = None
         self._pending_memory_query: str = ""
         self._latest_capture: CaptureArtifact | None = None
+        self._force_quit: bool = False
+        self._hotkey_registered: bool = False
+        self._tray_hint_shown: bool = False
+        self.tray_icon: BowserTrayIcon | None = None
 
         self.setWindowTitle(BRAND_DISPLAY)
+        self.setWindowIcon(create_bowser_icon(64))
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.FramelessWindowHint
@@ -234,6 +251,18 @@ class MainWindow(QMainWindow):
             self.set_overview_visible(True)
         else:
             self.set_overview_visible(False)
+
+        if enable_tray_icon and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_icon = BowserTrayIcon(startup_enabled=startup_enabled, parent=self)
+            self.tray_icon.toggle_window_requested.connect(self.toggle_window_visibility)
+            self.tray_icon.overview_requested.connect(self._on_tray_overview_requested)
+            self.tray_icon.command_palette_requested.connect(self._on_tray_palette_requested)
+            self.tray_icon.startup_toggled.connect(self._on_startup_toggled)
+            self.tray_icon.quit_requested.connect(self.quit_application)
+            self.tray_icon.show()
+
+        if enable_global_hotkey:
+            self._hotkey_registered = register_global_hotkey(int(self.winId()))
 
         self._reposition_overlays()
 
@@ -682,6 +711,10 @@ class MainWindow(QMainWindow):
 
         if action == "toggle_command_palette":
             self.toggle_command_palette()
+            return
+
+        if action == "toggle_window_visibility":
+            self.toggle_window_visibility()
             return
 
     def switch_workspace(self, workspace_id: int, *, show_toast: bool = True) -> None:
@@ -1291,6 +1324,7 @@ class MainWindow(QMainWindow):
             ("cmd:hib_inactive", "🌙", "Hibernate Inactive Workspaces", "Dispose background tabs", "hibernate_inactive"),
             ("cmd:handoff", "📋", "Copy T-Notes Handoff", "Capture + clipboard + handoff sidecar", "copy_tnotes_handoff"),
             ("cmd:register_uri", "🔗", "Register bowser:// Protocol", "Opt-in HKCU Windows URI handler", "register_bowser_uri"),
+            ("cmd:startup", "🚀", "Toggle Start at Windows Startup", "Launch minimized to tray on Windows login", "toggle_windows_startup"),
         )
         for item_id, emoji, title, subtitle, cmd_key in commands:
             items.append(
@@ -1373,8 +1407,59 @@ class MainWindow(QMainWindow):
             elif cmd == "register_bowser_uri":
                 ok, msg = register_bowser_protocol()
                 self._show_toast(msg if ok else msg, "#10B981" if ok else "#FF4D2E")
+            elif cmd == "toggle_windows_startup":
+                currently_enabled = is_windows_startup_enabled()
+                self._on_startup_toggled(not currently_enabled)
             else:
                 self.handle_action(cmd)
+
+    # ------------------------------------------------------------------
+    # Tray Icon, Global Alt+F8 Toggle & Windows Startup
+    # ------------------------------------------------------------------
+
+    def toggle_window_visibility(self) -> None:
+        """Show & focus Bowser when hidden/minimized, or minimize/hide to tray when active."""
+        if self.isVisible() and not self.isMinimized():
+            if self.tray_icon is not None:
+                self.hide()
+            else:
+                self.showMinimized()
+            return
+
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if self._hotkey_registered:
+            bring_window_to_front(int(self.winId()))
+
+    def _on_tray_overview_requested(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.set_overview_visible(True)
+
+    def _on_tray_palette_requested(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.toggle_command_palette()
+
+    def _on_startup_toggled(self, enabled: bool) -> None:
+        ok, msg = set_windows_startup(enabled, start_minimized=True)
+        if self.tray_icon is not None:
+            self.tray_icon.set_startup_checked(enabled if ok else is_windows_startup_enabled())
+        self._show_toast(
+            "🚀 Windows Startup ON" if (ok and enabled) else ("🚀 Windows Startup OFF" if ok else msg),
+            "#10B981" if ok else "#FF4D2E",
+        )
+
+    def quit_application(self) -> None:
+        """Fully shut down Bowser (bypassing minimize-to-tray)."""
+        self._force_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def _hibernate_inactive_workspaces(self) -> None:
         hibernated_count = 0
@@ -1558,12 +1643,34 @@ class MainWindow(QMainWindow):
         self._reposition_overlays()
 
     def nativeEvent(self, event_type, message):  # noqa: ANN001, ANN201
+        if self._hotkey_registered and is_hotkey_native_event(event_type, message):
+            self.toggle_window_visibility()
+            return True, 0
         handled, result = process_native_event(self, event_type, message, rim_px=6, corner_px=12)
         if handled:
             return True, result
         return super().nativeEvent(event_type, message)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.tray_icon is not None and not self._force_quit:
+            event.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray_icon.showMessage(
+                    "Bowser 🔥",
+                    "Running in the tray — press Alt+F8 or click 🔥 to reopen.",
+                    self.tray_icon.icon(),
+                    2500,
+                )
+            return
+
+        if self._hotkey_registered:
+            unregister_global_hotkey(int(self.winId()))
+            self._hotkey_registered = False
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+
         self._hover_timer.stop()
         self._memory_embed_timer.stop()
         for timer in list(self._capture_timers.values()):

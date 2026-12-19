@@ -177,6 +177,12 @@ class ShortcutRegistry:
             3,
             "Open Unified Command Palette",
         )
+        self.register(
+            "Alt+F8",
+            "toggle_window_visibility",
+            3,
+            "Toggle Bowser window (Show / Minimize to Tray)",
+        )
 
     @property
     def passthrough_enabled(self) -> bool:

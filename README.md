@@ -63,10 +63,16 @@ All hotkeys are routed through a single `QApplication`-level event filter (`src/
 | `Ctrl+Alt+I` | `toggle_ai_popover` | Toggle Local Ollama AI Micro-Skills Popover |
 | `Ctrl+Alt+S` | `capture_sanitized_evidence` | Capture sanitized 85% JPEG evidence screenshot |
 | `Ctrl+Alt+K` | `toggle_command_palette` | Open Unified Command Palette |
+| `Alt+F8` | `toggle_window_visibility` | Global hotkey to show or minimize Bowser to the `🔥` system tray |
 
 ### Hands-Off Protected Keys
 
 Bowser explicitly refuses to bind or intercept: `Ctrl+K`, `Ctrl+Space`, `Alt+Space`, `Alt+D`, `F8`, `F9`, `Ctrl+Shift+Space`, and `Ctrl+Alt+0`..`Ctrl+Alt+9`.
+
+## System Tray & Windows Startup
+
+- Bowser runs a `🔥` system tray icon (`BowserTrayIcon`) so closing the window minimizes it to the tray; use `Alt+F8` globally (or click the tray icon) to show/hide Bowser, or choose **Quit Bowser** from the tray menu to exit completely.
+- Toggle **Start at Windows Startup** from the tray menu or Command Palette (`>Toggle Start at Windows Startup`), or pass `--minimized` at login.
 
 ## Building & Packaging (Windows `--onedir`)
 

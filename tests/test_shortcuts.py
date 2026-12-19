@@ -44,6 +44,7 @@ def test_default_three_tier_bindings() -> None:
     assert reg.resolve("Ctrl+Alt+I") == "toggle_ai_popover"
     assert reg.resolve("Ctrl+Alt+S") == "capture_sanitized_evidence"
     assert reg.resolve("Ctrl+Alt+K") == "toggle_command_palette"
+    assert reg.resolve("Alt+F8") == "toggle_window_visibility"
 
 
 def test_forbidden_chords_cannot_be_bound_or_resolved() -> None:
@@ -89,6 +90,7 @@ def test_passthrough_mode_suspends_all_except_escape_hatch() -> None:
     assert reg.resolve("Ctrl+Alt+I") is None
     assert reg.resolve("Ctrl+Alt+S") is None
     assert reg.resolve("Ctrl+Alt+K") is None
+    assert reg.resolve("Alt+F8") is None
     assert reg.resolve("Ctrl+Alt+P") == "toggle_passthrough"
 
     assert reg.toggle_passthrough() is False
@@ -147,5 +149,6 @@ def test_readme_shortcuts_synchronized() -> None:
         "Ctrl+Alt+I",
         "Ctrl+Alt+S",
         "Ctrl+Alt+K",
+        "Alt+F8",
     ):
         assert token in readme_text
