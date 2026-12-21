@@ -9,6 +9,14 @@ WorkspaceKind = Literal["persistent", "ephemeral"]
 SideAppViewMode = Literal["mobile", "desktop"]
 ShieldRuleKind = Literal["shield", "oauth_allowlist"]
 MemoryMatchSource = Literal["fts5", "vector", "hybrid"]
+DownloadState = Literal[
+    "requested",
+    "in_progress",
+    "paused",
+    "completed",
+    "cancelled",
+    "interrupted",
+]
 
 
 @dataclass(slots=True)
@@ -37,6 +45,7 @@ class Tab:
     is_active: bool
     sort_order: int
     last_accessed_at: str
+    favicon_path: str = ""
 
 
 @dataclass(slots=True)
@@ -49,6 +58,7 @@ class Favorite:
     url: str
     icon_emoji: str
     sort_order: int
+    favicon_path: str = ""
 
 
 @dataclass(slots=True)
@@ -61,6 +71,7 @@ class SideApp:
     icon_emoji: str
     view_mode: SideAppViewMode
     sort_order: int
+    favicon_path: str = ""
 
 
 @dataclass(slots=True)
@@ -157,3 +168,22 @@ class CaptureArtifact:
     saved_path: str | None = None
     handoff_jpg_path: str | None = None
     handoff_json_path: str | None = None
+
+
+@dataclass(slots=True)
+class DownloadRecord:
+    """Represents an active or historical browser file download."""
+
+    id: int
+    filename: str
+    url: str
+    file_path: str
+    mime_type: str
+    total_bytes: int
+    received_bytes: int
+    state: DownloadState
+    workspace_id: int | None
+    started_at: str
+    finished_at: str | None = None
+    is_ephemeral: bool = False
+    speed_bytes_per_sec: float = 0.0

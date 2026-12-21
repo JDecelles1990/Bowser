@@ -79,6 +79,11 @@ class WebMemoryRepository:
         assert row is not None
         return _row_to_exclusion(row)
 
+    def delete_exclusion(self, exclusion_id: int) -> bool:
+        with self.db.transaction() as tx:
+            cur = tx.execute("DELETE FROM memory_exclusions WHERE id = ?", (exclusion_id,))
+        return cur.rowcount > 0
+
     def get_by_url(self, url: str) -> WebMemoryEntry | None:
         row = self.db.connection.execute(
             "SELECT * FROM web_memory WHERE url = ?",

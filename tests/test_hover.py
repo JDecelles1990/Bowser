@@ -5,7 +5,10 @@ from __future__ import annotations
 from src.core.hover import (
     EdgeHoverController,
     HoverState,
+    bridge_rect,
+    middle_left_zone,
     middle_right_zone,
+    point_in_overlay_union,
     top_center_zone,
 )
 
@@ -101,3 +104,50 @@ def test_middle_right_geometry_and_mouse_drag_suppression() -> None:
     # Release mouse and dwell full 220ms -> VISIBLE
     assert ctrl.on_pointer(998.0, 400.0, w, h, now_ms=1100, mouse_pressed=False) == HoverState.DWELLING
     assert ctrl.tick(1320) == HoverState.VISIBLE
+
+
+def test_middle_left_geometry_drag_suppression_and_overlay_union() -> None:
+    ctrl = EdgeHoverController(middle_left_zone())
+    w, h = 1000.0, 800.0
+    # Middle 25% of 800px is [300, 500], x <= 6
+    assert ctrl.is_in_trigger_zone(4.0, 400.0, w, h) is True
+    assert ctrl.is_in_trigger_zone(7.0, 400.0, w, h) is False
+    assert ctrl.is_in_trigger_zone(4.0, 299.0, w, h) is False
+    assert ctrl.is_in_trigger_zone(4.0, 501.0, w, h) is False
+
+    # Mouse drag suppresses entry
+    assert ctrl.on_pointer(2.0, 400.0, w, h, now_ms=0, mouse_pressed=True) == HoverState.HIDDEN
+    assert ctrl.tick(500) == HoverState.HIDDEN
+
+    # Dwell 220ms -> VISIBLE
+    assert ctrl.on_pointer(2.0, 400.0, w, h, now_ms=600, mouse_pressed=False) == HoverState.DWELLING
+    assert ctrl.tick(819) == HoverState.DWELLING
+    assert ctrl.tick(820) == HoverState.VISIBLE
+
+    # Combined rail + horizontal bridge + preview card continuity
+    rail_rect = (10.0, 250.0, 60.0, 300.0)
+    card_rect = (78.0, 260.0, 300.0, 240.0)
+    gap = bridge_rect(rail_rect, card_rect)
+    assert gap == (70.0, 260.0, 8.0, 240.0)
+    union = [rail_rect, card_rect, gap]
+
+    # Moving tile -> bridge -> card stays inside union and never starts exit grace
+    for t, (px, py) in [(850, (40.0, 300.0)), (900, (74.0, 300.0)), (950, (160.0, 320.0))]:
+        inside = point_in_overlay_union(px, py, union)
+        assert inside is True
+        assert ctrl.on_pointer(px, py, w, h, now_ms=t, inside_overlay=inside) == HoverState.VISIBLE
+        assert ctrl.needs_tick() is False
+
+    # Leaving union starts 350ms grace, then hides
+    assert ctrl.on_pointer(600.0, 400.0, w, h, now_ms=1000, inside_overlay=False) == HoverState.VISIBLE
+    assert ctrl.tick(1349) == HoverState.VISIBLE
+    assert ctrl.tick(1350) == HoverState.HIDDEN
+
+    # Dismiss triggers 250ms cooldown
+    assert ctrl.dismiss(1400) == HoverState.COOLING_DOWN
+    assert ctrl.on_pointer(2.0, 400.0, w, h, now_ms=1500) == HoverState.COOLING_DOWN
+    assert ctrl.tick(1650) == HoverState.HIDDEN
+
+    # Bridge is None when card overlaps rail or has zero dimensions
+    assert bridge_rect(rail_rect, (65.0, 260.0, 300.0, 240.0)) is None
+    assert bridge_rect(rail_rect, (80.0, 260.0, 0.0, 240.0)) is None

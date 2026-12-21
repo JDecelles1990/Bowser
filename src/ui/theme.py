@@ -70,9 +70,56 @@ def build_stylesheet(accent_hex: str) -> str:
         border-radius: 12px;
     }}
 
-    #FocusCanvas, #OverviewPage, QStackedWidget {{
+    #FocusCanvas, #OverviewPage, #SettingsPage, QStackedWidget {{
         background-color: {BG_OBSIDIAN};
         color: {TEXT_PRIMARY};
+    }}
+
+    #SettingsNavList {{
+        background-color: {BG_SURFACE};
+        border: 1px solid {BORDER_SUBTLE};
+        border-radius: 12px;
+        color: {TEXT_PRIMARY};
+        padding: 6px;
+        font-size: 13px;
+    }}
+    #SettingsNavList::item {{
+        padding: 10px 12px;
+        border-radius: 8px;
+    }}
+    #SettingsNavList::item:selected {{
+        background-color: {accent_soft};
+        border: 1px solid {accent_glow};
+    }}
+    #SettingsCard {{
+        background-color: {BG_SURFACE};
+        border: 1px solid {BORDER_SUBTLE};
+        border-radius: 12px;
+    }}
+    QTableWidget {{
+        background-color: {BG_CARD};
+        border: 1px solid rgba(255, 255, 255, 20);
+        border-radius: 8px;
+        color: {TEXT_PRIMARY};
+        gridline-color: rgba(255, 255, 255, 16);
+    }}
+    QHeaderView::section {{
+        background-color: {BG_SURFACE};
+        color: {TEXT_SECONDARY};
+        border: none;
+        padding: 6px;
+        font-weight: 600;
+    }}
+    QComboBox, QCheckBox {{
+        color: {TEXT_PRIMARY};
+        font-size: 13px;
+    }}
+    QComboBox {{
+        background-color: {BG_CARD};
+        border: 1px solid {BORDER_SUBTLE};
+        border-radius: 8px;
+        padding: 4px 10px;
+        min-width: 110px;
     }}
 
     QSplitter::handle {{
@@ -82,17 +129,35 @@ def build_stylesheet(accent_hex: str) -> str:
 
     /* Floating Neon Glass Overlays */
     #TopGlassPill, #RightSideAppPopover, #SpotlightUrlBar, #WorkspaceToast, #SidePane,
-    #ShieldBlockedToast, #WebMemoryDrawer, #AIPopover, #CapturePopover, #CommandPalette {{
+    #ShieldBlockedToast, #WebMemoryDrawer, #AIPopover, #CapturePopover, #CommandPalette,
+    #LeftTabRail, #TabPreviewCard, #PermissionBanner, #FindInPageBar,
+    #DownloadsDrawer, #BottomAutoScrollRail, #SelectionQuickPill,
+    #PopupDialog, #DevToolsWindow {{
         background-color: {BG_GLASS};
         border: 1px solid {accent_mid};
         border-radius: 14px;
         color: {TEXT_PRIMARY};
     }}
 
-    #SpotlightUrlBar, #WebMemoryDrawer, #AIPopover, #CapturePopover, #CommandPalette {{
+    #SpotlightUrlBar, #WebMemoryDrawer, #AIPopover, #CapturePopover, #CommandPalette,
+    #TabPreviewCard, #PermissionBanner, #FindInPageBar, #DownloadsDrawer, #SelectionQuickPill {{
         background-color: {BG_GLASS_STRONG};
         border: 1px solid {accent_glow};
         border-radius: 16px;
+    }}
+
+    #SelectionQuickPill {{
+        border-radius: 12px;
+    }}
+
+    QLabel#AISelectionQuote {{
+        background-color: rgba(11, 14, 23, 180);
+        border-left: 2px solid {accent_glow};
+        border-radius: 6px;
+        color: {TEXT_SECONDARY};
+        font-size: 12px;
+        font-style: italic;
+        padding: 5px 8px;
     }}
 
     #ShieldBlockedToast {{
@@ -101,9 +166,111 @@ def build_stylesheet(accent_hex: str) -> str:
         border-radius: 12px;
     }}
 
-    #EdgeGlowNubTop, #EdgeGlowNubRight {{
+    #EdgeGlowNubTop, #EdgeGlowNubRight, #EdgeGlowNubLeft, #EdgeGlowNubBottom {{
         background-color: {accent_glow};
         border-radius: 3px;
+    }}
+
+    #TopWindowDragBar {{
+        background: transparent;
+        border: none;
+    }}
+
+    #DownloadRow {{
+        background-color: {BG_CARD};
+        border: 1px solid rgba(255, 255, 255, 22);
+        border-radius: 10px;
+    }}
+    QProgressBar#DownloadProgress {{
+        background-color: rgba(255, 255, 255, 16);
+        border: none;
+        border-radius: 3px;
+    }}
+    QProgressBar#DownloadProgress::chunk {{
+        background-color: {accent_glow};
+        border-radius: 3px;
+    }}
+    QPushButton#DownloadsBtn[downloading="true"] {{
+        background-color: {accent_soft};
+        border-color: {accent_glow};
+    }}
+    #BottomAutoScrollRail[cooling="true"] {{
+        border-color: {accent_soft};
+        background-color: rgba(15, 20, 34, 130);
+    }}
+    #AutoScrollGlowBar {{
+        background-color: {accent_glow};
+        border-radius: 2px;
+    }}
+
+    /* Left Tab Rail & Preview Card */
+    #LeftTabRail[dragTarget="true"] {{
+        border: 2px solid {accent_glow};
+        background-color: {BG_GLASS_STRONG};
+    }}
+    #LeftTabDropIndicator {{
+        background-color: {accent_glow};
+        border-radius: 1px;
+    }}
+    QPushButton#TabTile {{
+        background-color: {BG_CARD};
+        border: 1px solid rgba(255, 255, 255, 24);
+        border-radius: 10px;
+        color: {TEXT_PRIMARY};
+        font-size: 15px;
+        font-weight: 700;
+        padding: 0px;
+    }}
+    QPushButton#TabTile:hover {{
+        background-color: {accent_soft};
+        border-color: {accent_glow};
+    }}
+    QPushButton#TabTile[active="true"] {{
+        background-color: {accent_soft};
+        border: 2px solid {accent_glow};
+    }}
+    QLabel#TabTileAudioBadge {{
+        background-color: rgba(11, 14, 23, 225);
+        border: 1px solid {accent_mid};
+        border-radius: 8px;
+        font-size: 9px;
+        padding: 0px;
+    }}
+
+    /* Right Sidebar Rail buttons */
+    QPushButton#SideAppRailBtn {{
+        background-color: {BG_CARD};
+        border: 1px solid rgba(255, 255, 255, 24);
+        border-radius: 9px;
+        color: {TEXT_PRIMARY};
+        font-size: 15px;
+        padding: 0px;
+    }}
+    QPushButton#SideAppRailBtn:hover {{
+        background-color: {accent_soft};
+        border-color: {accent_glow};
+    }}
+    QPushButton#SideAppRailBtn[active="true"] {{
+        background-color: {accent_soft};
+        border: 2px solid {accent_glow};
+    }}
+
+    #TabPreviewThumb {{
+        background-color: {BG_OBSIDIAN};
+        border: 1px solid rgba(255, 255, 255, 24);
+        border-radius: 8px;
+        color: {TEXT_SECONDARY};
+        font-size: 12px;
+    }}
+    #TabPreviewThumb[placeholder="true"] {{
+        background-color: {BG_CARD};
+        border: 1px dashed {accent_mid};
+    }}
+
+    #TabCardThumb {{
+        background-color: {BG_OBSIDIAN};
+        border: 1px solid rgba(255, 255, 255, 22);
+        border-radius: 4px;
     }}
 
     /* Compact Emoji Icon Buttons */
@@ -130,6 +297,11 @@ def build_stylesheet(accent_hex: str) -> str:
         background-color: {accent_soft};
         border-color: {accent_glow};
     }}
+    QPushButton.EmojiIconBtn:disabled {{
+        color: rgba(152, 165, 195, 110);
+        background-color: rgba(255, 255, 255, 4);
+        border-color: rgba(255, 255, 255, 12);
+    }}
 
     QPushButton#PassThroughBtn[passthrough="true"] {{
         background-color: {ember_soft};
@@ -141,6 +313,13 @@ def build_stylesheet(accent_hex: str) -> str:
         border-color: {emerald_glow};
     }}
     QPushButton#ShieldBtn[blocked="true"] {{
+        background-color: {amber_soft};
+        border-color: {amber_glow};
+    }}
+    QPushButton#AdBlockBtn[enabled="true"] {{
+        border-color: {emerald_glow};
+    }}
+    QPushButton#AdBlockBtn[bypassed="true"] {{
         background-color: {amber_soft};
         border-color: {amber_glow};
     }}
@@ -167,8 +346,33 @@ def build_stylesheet(accent_hex: str) -> str:
         background-color: {accent_soft};
     }}
 
+    QSlider#TopOpacitySlider {{
+        background: transparent;
+    }}
+    QSlider#TopOpacitySlider::groove:horizontal {{
+        height: 4px;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 28);
+    }}
+    QSlider#TopOpacitySlider::sub-page:horizontal {{
+        height: 4px;
+        border-radius: 2px;
+        background: {accent_glow};
+    }}
+    QSlider#TopOpacitySlider::handle:horizontal {{
+        width: 12px;
+        height: 12px;
+        margin: -4px 0;
+        border-radius: 6px;
+        background: {TEXT_PRIMARY};
+        border: 2px solid {accent_glow};
+    }}
+    QSlider#TopOpacitySlider::handle:horizontal:hover {{
+        background: {accent_hex};
+    }}
+
     QLineEdit#SpotlightInput, QLineEdit#OverviewFilterInput, QLineEdit#MemorySearchInput,
-    QLineEdit#PaletteSearchInput {{
+    QLineEdit#PaletteSearchInput, QLineEdit#FindBarInput, QLineEdit#OllamaEndpointInput {{
         background-color: rgba(11, 14, 23, 210);
         border: 1px solid {accent_mid};
         border-radius: 10px;
@@ -178,8 +382,30 @@ def build_stylesheet(accent_hex: str) -> str:
         selection-background-color: {accent_mid};
     }}
     QLineEdit#SpotlightInput:focus, QLineEdit#OverviewFilterInput:focus, QLineEdit#MemorySearchInput:focus,
-    QLineEdit#PaletteSearchInput:focus {{
+    QLineEdit#PaletteSearchInput:focus, QLineEdit#FindBarInput:focus, QLineEdit#OllamaEndpointInput:focus {{
         border: 1px solid {accent_glow};
+    }}
+
+    /* Spotlight Pinned Favorites Strip */
+    #SpotlightFavoritesStrip, #SpotlightFavoritesHost {{
+        background: transparent;
+        border: none;
+    }}
+    #SpotlightFavDivider {{
+        background-color: rgba(255, 255, 255, 36);
+        border: none;
+    }}
+    QPushButton#SpotlightFavTile {{
+        background-color: {BG_CARD};
+        border: 1px solid rgba(255, 255, 255, 24);
+        border-radius: 10px;
+        color: {TEXT_PRIMARY};
+        font-size: 14px;
+        padding: 0px;
+    }}
+    QPushButton#SpotlightFavTile:hover {{
+        background-color: {accent_soft};
+        border-color: {accent_glow};
     }}
 
     /* Overview Page Zones */
@@ -368,5 +594,27 @@ def build_stylesheet(accent_hex: str) -> str:
         border-radius: 6px;
         padding: 4px 8px;
         font-size: 12px;
+    }}
+
+    QMenu {{
+        background-color: {BG_GLASS_STRONG};
+        color: {TEXT_PRIMARY};
+        border: 1px solid {accent_glow};
+        border-radius: 10px;
+        padding: 5px;
+        font-size: 12px;
+    }}
+    QMenu::item {{
+        padding: 6px 14px;
+        border-radius: 6px;
+    }}
+    QMenu::item:selected {{
+        background-color: {accent_soft};
+        color: {TEXT_PRIMARY};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background-color: rgba(255, 255, 255, 26);
+        margin: 4px 8px;
     }}
     """

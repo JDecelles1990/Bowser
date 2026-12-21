@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from src.core.models import ShieldRule, ShieldRuleKind
@@ -114,3 +115,81 @@ class ShieldRepository:
             (normalized,),
         ).fetchone()
         return row is not None
+
+    # ------------------------------------------------------------------
+    # Ad-Block Domains & Per-Site Bypasses (Migration 9)
+    # ------------------------------------------------------------------
+
+    def _has_table(self, table_name: str) -> bool:
+        row = self.db.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            (table_name,),
+        ).fetchone()
+        return row is not None
+
+    def list_adblock_domains(self) -> frozenset[str]:
+        if not self._has_table("adblock_domains"):
+            return frozenset()
+        rows = self.db.connection.execute("SELECT domain FROM adblock_domains").fetchall()
+        return frozenset(str(r["domain"]) for r in rows)
+
+    def count_adblock_domains(self) -> int:
+        if not self._has_table("adblock_domains"):
+            return 0
+        row = self.db.connection.execute("SELECT COUNT(*) AS cnt FROM adblock_domains").fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def import_adblock_domains(self, domains: Iterable[str], source: str = "custom") -> int:
+        if not self._has_table("adblock_domains"):
+            return 0
+        now = _utc_now_iso()
+        src = (source or "custom").strip() or "custom"
+        inserted = 0
+        with self.db.transaction() as tx:
+            for raw in domains:
+                dom = normalize_hostname(raw)
+                if not dom:
+                    continue
+                cur = tx.execute(
+                    """
+                    INSERT OR IGNORE INTO adblock_domains (domain, source, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (dom, src, now),
+                )
+                inserted += max(0, cur.rowcount)
+        return inserted
+
+    def list_adblock_bypasses(self) -> list[str]:
+        if not self._has_table("adblock_bypasses"):
+            return []
+        rows = self.db.connection.execute(
+            "SELECT domain FROM adblock_bypasses ORDER BY domain ASC"
+        ).fetchall()
+        return [str(r["domain"]) for r in rows]
+
+    def add_adblock_bypass(self, domain: str) -> str:
+        normalized = normalize_hostname(domain)
+        if not normalized or not self._has_table("adblock_bypasses"):
+            return ""
+        now = _utc_now_iso()
+        with self.db.transaction() as tx:
+            tx.execute(
+                """
+                INSERT OR IGNORE INTO adblock_bypasses (domain, created_at)
+                VALUES (?, ?)
+                """,
+                (normalized, now),
+            )
+        return normalized
+
+    def remove_adblock_bypass(self, domain: str) -> bool:
+        normalized = normalize_hostname(domain)
+        if not normalized or not self._has_table("adblock_bypasses"):
+            return False
+        with self.db.transaction() as tx:
+            cur = tx.execute(
+                "DELETE FROM adblock_bypasses WHERE domain = ?",
+                (normalized,),
+            )
+        return cur.rowcount > 0

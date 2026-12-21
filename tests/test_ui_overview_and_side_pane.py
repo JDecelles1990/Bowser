@@ -5,7 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 
 from src import BRAND_DISPLAY
 from src.core.shortcuts import ShortcutRegistry
@@ -40,15 +41,28 @@ def test_main_window_chrome_and_overlay_parenting(qapp, service: BrowserService)
         assert bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint)
 
         # All overlays are direct children of MainWindow, never inside QStackedWidget or viewport
+        assert win.top_drag_bar.parent() is win
         assert win.top_pill.parent() is win
         assert win.right_popover.parent() is win
+        assert win.left_nub.parent() is win
+        assert win.left_tab_rail.parent() is win
+        assert win.tab_preview_card.parent() is win
         assert win.spotlight.parent() is win
         assert win.toast.parent() is win
         assert win.shield_toast.parent() is win
         assert win.web_memory_drawer.parent() is win
         assert win.ai_popover.parent() is win
+        assert win.selection_quick_pill.parent() is win
         assert win.capture_popover.parent() is win
         assert win.command_palette.parent() is win
+        assert win.permission_banner.parent() is win
+        assert win.find_bar.parent() is win
+        assert win.downloads_drawer.parent() is win
+        assert win.autoscroll_rail.parent() is win
+        assert win.bottom_nub.parent() is win
+        assert win.top_pill.downloads_btn.text() == "📥"
+        assert win.stack.indexOf(win.settings_page) == 2
+        assert win.top_pill.settings_btn.text() == "⚙️"
         assert win.top_pill.overview_btn.text() == "⊞"
         assert "Work ·" in win.top_pill.url_btn.text()
     finally:
@@ -166,6 +180,188 @@ def test_workspace_switch_hibernate_and_tab_shortcuts(qapp, service: BrowserServ
         assert all(t.id not in win._tab_viewports for t in tabs)
     finally:
         win.close()
+
+
+def test_top_drag_bar_moves_window_double_clicks_and_preserves_hover(
+    qapp, service: BrowserService  # noqa: ANN001
+) -> None:
+    clock = [0.0]
+    registry = ShortcutRegistry()
+
+    def _factory(profile_key: str, is_ephemeral: bool, view_mode: str) -> ViewportProtocol:
+        return StubViewport(profile_key, is_ephemeral=is_ephemeral, view_mode=view_mode)
+
+    win = MainWindow(
+        service=service,
+        shortcut_registry=registry,
+        viewport_factory=_factory,
+        profile_manager=None,
+        clock_ms=lambda: clock[0],
+    )
+    win.resize(1200, 800)
+    win.move(100, 100)
+    win.show()
+    qapp.processEvents()
+    try:
+        bar = win.top_drag_bar
+        assert win.top_pill.isVisible() is False
+        assert bar.isVisible() is True
+        assert bar.hasMouseTracking() is True
+        assert bar.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert bar.height() == 14
+
+        # Overview and Settings expand drag bar across empty header strip
+        win.set_overview_visible(True)
+        qapp.processEvents()
+        assert bar.isVisible() is True
+        assert bar.height() == 48
+        win.set_settings_visible(True)
+        qapp.processEvents()
+        assert bar.isVisible() is True
+        assert bar.height() == 48
+        win.set_settings_visible(False)
+        qapp.processEvents()
+        assert bar.height() == 14
+
+        # Dragging TopWindowDragBar moves the window even when TopGlassPill is hidden
+        start_pos = win.pos()
+        press_global = QPointF(float(start_pos.x() + 180), float(start_pos.y() + 8))
+        move_global = QPointF(press_global.x() + 60, press_global.y() + 45)
+        press = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(180, 6),
+            press_global,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        move = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(240, 51),
+            move_global,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        release = QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(240, 51),
+            move_global,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        bar.mousePressEvent(press)
+        bar.mouseMoveEvent(move)
+        bar.mouseReleaseEvent(release)
+        qapp.processEvents()
+        assert win.pos().x() == start_pos.x() + 60
+        assert win.pos().y() == start_pos.y() + 45
+
+        # Hovering top-center rim still reveals TopGlassPill after 220ms dwell
+        win.handle_pointer_sample(win.width() / 2.0, 2.0, False)
+        clock[0] = 225.0
+        win._on_hover_tick()
+        qapp.processEvents()
+        assert win.top_pill.isVisible() is True
+
+        # Double-clicking TopWindowDragBar toggles maximize/restore
+        dbl = QMouseEvent(
+            QEvent.Type.MouseButtonDblClick,
+            QPointF(180, 6),
+            press_global,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        bar.mouseDoubleClickEvent(dbl)
+        qapp.processEvents()
+        assert win.isMaximized() is True
+        bar.mouseDoubleClickEvent(dbl)
+        qapp.processEvents()
+        assert win.isMaximized() is False
+    finally:
+        win.close()
+
+
+def test_win32_snap_styles_and_nccalcsize_helpers(qapp, service: BrowserService) -> None:  # noqa: ANN001
+    from src.ui.frameless_win32 import (
+        WS_CAPTION,
+        WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX,
+        WS_POPUP,
+        WS_SYSMENU,
+        WS_THICKFRAME,
+        compute_snap_window_style,
+        enable_win32_snap_styles,
+        process_nccalcsize_event,
+    )
+
+    # Default Qt frameless style observed on Windows 11 (WS_POPUP set, no thickframe/caption)
+    updated = compute_snap_window_style(0x960B0000)
+    assert updated & WS_POPUP == 0
+    for required in (WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX):
+        assert updated & required == required
+    assert updated == 0x16CF0000
+    assert compute_snap_window_style(updated) == updated
+
+    win = _make_window(service)
+    try:
+        # Must safely skip Win32 calls under QT_QPA_PLATFORM=offscreen
+        assert enable_win32_snap_styles(win) is False
+        assert process_nccalcsize_event(win, b"other_msg", 0) == (False, 0)
+    finally:
+        win.close()
+
+
+def test_top_pill_opacity_slider_range_persistence_and_hover_lock(
+    qapp, service: BrowserService  # noqa: ANN001
+) -> None:
+    from src.core.hover import HoverState
+
+    win = _make_window(service)
+    try:
+        slider = win.top_pill.opacity_slider
+        assert slider.minimum() == 50
+        assert slider.maximum() == 100
+        assert slider.value() == 100
+        assert slider.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert "100%" in slider.toolTip()
+
+        # Adjusting slider applies window opacity, updates tooltip, and persists
+        slider.setValue(70)
+        qapp.processEvents()
+        assert abs(win.windowOpacity() - 0.70) < 0.02
+        assert "70%" in slider.toolTip()
+        assert win.settings_service.get_window_opacity_percent() == 70
+
+        # Clamping bounds [50, 100]
+        assert win.set_window_opacity_percent(10) == 50
+        assert abs(win.windowOpacity() - 0.50) < 0.02
+        assert win.set_window_opacity_percent(150) == 100
+        assert abs(win.windowOpacity() - 1.00) < 0.02
+
+        # Save 70% and verify a new MainWindow restores it on startup
+        win.set_window_opacity_percent(70, persist=True)
+
+        # Hover focus lock during slider drag
+        win.top_hover.on_pointer(win.width() / 2.0, 2.0, float(win.width()), float(win.height()), 0.0)
+        win.top_hover.tick(250.0)
+        assert win.top_hover.state == HoverState.VISIBLE
+        slider.sliderPressed.emit()
+        assert win.top_hover.state == HoverState.FOCUS_LOCKED
+        slider.sliderReleased.emit()
+        assert win.top_hover.state == HoverState.VISIBLE
+    finally:
+        win.close()
+
+    reopened = _make_window(service)
+    try:
+        assert reopened.top_pill.opacity_slider.value() == 70
+        assert abs(reopened.windowOpacity() - 0.70) < 0.02
+        assert "70%" in reopened.top_pill.opacity_slider.toolTip()
+    finally:
+        reopened.close()
 
 
 def test_architectural_layering_invariants() -> None:

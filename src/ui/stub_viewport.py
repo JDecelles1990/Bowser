@@ -4,20 +4,33 @@ from __future__ import annotations
 
 from io import BytesIO
 
+from pathlib import Path
+
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
 
 from src.core.viewport import (
     AiActionCallback,
+    AiContextActionCallback,
+    AnchorPos,
+    AudibleCallback,
     BoolCallback,
     BytesCallback,
+    CreateWindowCallback,
+    IconCallback,
     IntCallback,
     LoadFinishedCallback,
     LoadProgressCallback,
+    PermissionRequestCallback,
+    ReadAloudCallback,
+    SearchGoogleSidePanelCallback,
+    SelectionDismissedCallback,
+    SelectionQuickPillCallback,
     TextCallback,
     TitleCallback,
     UrlCallback,
+    WindowCloseCallback,
 )
 
 
@@ -52,18 +65,40 @@ class StubViewport(QFrame):
         self._stub_selection_text: str = ""
         self._stub_screenshot_bytes: bytes = b"\xff\xd8\xff\xe0STUB_JPEG"
         self._stub_png_bytes: bytes = _default_stub_png_bytes()
+        self._stub_icon_bytes: bytes = b""
         self.redaction_active: bool = False
         self.redaction_apply_count: int = 0
         self.redaction_clear_count: int = 0
         self.last_apply_script: str = ""
         self.last_clear_script: str = ""
         self.fail_next_capture: bool = False
+        self.zoom_factor: float = 1.0
+        self.reload_count: int = 0
+        self.hard_reload_count: int = 0
+        self.find_queries: list[tuple[str, bool]] = []
+        self.find_cleared_count: int = 0
+        self.scroll_x: float = 0.0
+        self.scroll_y: float = 0.0
+        self.scroll_calls: list[tuple[float, float]] = []
+        self.last_runtime_settings: dict[str, bool] = {}
+        self._stub_audible: bool = False
+        self._stub_muted: bool = False
 
         self._on_url_changed: UrlCallback | None = None
         self._on_title_changed: TitleCallback | None = None
         self._on_load_progress: LoadProgressCallback | None = None
         self._on_load_finished: LoadFinishedCallback | None = None
         self._on_ai_action_requested: AiActionCallback | None = None
+        self._on_ai_context_action: AiContextActionCallback | None = None
+        self._on_search_google_side_panel: SearchGoogleSidePanelCallback | None = None
+        self._on_read_aloud: ReadAloudCallback | None = None
+        self._on_selection_quick_pill_requested: SelectionQuickPillCallback | None = None
+        self._on_selection_dismissed: SelectionDismissedCallback | None = None
+        self._on_create_window: CreateWindowCallback | None = None
+        self._on_window_close_requested: WindowCloseCallback | None = None
+        self._on_audible_changed: AudibleCallback | None = None
+        self._on_icon_changed: IconCallback | None = None
+        self._on_permission_requested: PermissionRequestCallback | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -115,12 +150,49 @@ class StubViewport(QFrame):
         on_load_progress: LoadProgressCallback | None = None,
         on_load_finished: LoadFinishedCallback | None = None,
         on_ai_action_requested: AiActionCallback | None = None,
+        on_ai_context_action: AiContextActionCallback | None = None,
+        on_search_google_side_panel: SearchGoogleSidePanelCallback | None = None,
+        on_read_aloud: ReadAloudCallback | None = None,
+        on_selection_quick_pill_requested: SelectionQuickPillCallback | None = None,
+        on_selection_dismissed: SelectionDismissedCallback | None = None,
+        on_create_window: CreateWindowCallback | None = None,
+        on_window_close_requested: WindowCloseCallback | None = None,
+        on_audible_changed: AudibleCallback | None = None,
+        on_icon_changed: IconCallback | None = None,
+        on_permission_requested: PermissionRequestCallback | None = None,
     ) -> None:
         self._on_url_changed = on_url_changed
         self._on_title_changed = on_title_changed
         self._on_load_progress = on_load_progress
         self._on_load_finished = on_load_finished
         self._on_ai_action_requested = on_ai_action_requested
+        self._on_ai_context_action = on_ai_context_action
+        self._on_search_google_side_panel = on_search_google_side_panel
+        self._on_read_aloud = on_read_aloud
+        self._on_selection_quick_pill_requested = on_selection_quick_pill_requested
+        self._on_selection_dismissed = on_selection_dismissed
+        self._on_create_window = on_create_window
+        self._on_window_close_requested = on_window_close_requested
+        self._on_audible_changed = on_audible_changed
+        self._on_icon_changed = on_icon_changed
+        self._on_permission_requested = on_permission_requested
+
+    def apply_runtime_settings(
+        self,
+        *,
+        smooth_scrolling: bool = True,
+        clipboard_enabled: bool = True,
+    ) -> None:
+        self.last_runtime_settings = {
+            "smooth_scrolling": bool(smooth_scrolling),
+            "clipboard_enabled": bool(clipboard_enabled),
+        }
+
+    def trigger_stub_permission(self, origin: str, permission_type: str) -> list[bool]:
+        decisions: list[bool] = []
+        if self._on_permission_requested is not None:
+            self._on_permission_requested(origin, permission_type, decisions.append)
+        return decisions
 
     def set_stub_page_text(self, text: str) -> None:
         self._stub_page_text = text
@@ -134,6 +206,70 @@ class StubViewport(QFrame):
     def trigger_stub_ai_action(self, action_id: str, selected_text: str | None = None) -> None:
         if self._on_ai_action_requested is not None:
             self._on_ai_action_requested(action_id, selected_text)
+
+    def trigger_stub_context_ai_action(
+        self,
+        action_id: str,
+        selected_text: str | None = None,
+        anchor_global_pos: AnchorPos | None = None,
+    ) -> None:
+        if self._on_ai_context_action is not None:
+            self._on_ai_context_action(action_id, selected_text, anchor_global_pos)
+        elif self._on_ai_action_requested is not None:
+            self._on_ai_action_requested(action_id, selected_text)
+
+    def trigger_stub_google_side_search(self, selected_text: str) -> None:
+        if self._on_search_google_side_panel is not None:
+            self._on_search_google_side_panel(selected_text)
+
+    def trigger_stub_read_aloud(self, selected_text: str) -> None:
+        if self._on_read_aloud is not None:
+            self._on_read_aloud(selected_text)
+
+    def trigger_stub_selection_pill(
+        self,
+        selected_text: str,
+        anchor_global_pos: AnchorPos = (400, 300),
+    ) -> None:
+        if self._on_selection_quick_pill_requested is not None:
+            self._on_selection_quick_pill_requested(selected_text, anchor_global_pos)
+
+    def trigger_stub_selection_dismissed(self) -> None:
+        if self._on_selection_dismissed is not None:
+            self._on_selection_dismissed()
+
+    def trigger_stub_create_window(self, kind: str) -> object | None:
+        if self._on_create_window is not None:
+            return self._on_create_window(kind)
+        return None
+
+    def trigger_stub_window_close(self) -> None:
+        if self._on_window_close_requested is not None:
+            self._on_window_close_requested()
+
+    def trigger_stub_audible(self, audible: bool) -> None:
+        self._stub_audible = bool(audible)
+        if self._on_audible_changed is not None:
+            self._on_audible_changed(self._stub_audible)
+
+    def native_page(self) -> object | None:
+        return None
+
+    def is_audible(self) -> bool:
+        return self._stub_audible
+
+    def is_muted(self) -> bool:
+        return self._stub_muted
+
+    def set_muted(self, muted: bool) -> None:
+        self._stub_muted = bool(muted)
+
+    def print_to_pdf(self, output_path: str, callback: BoolCallback | None = None) -> None:
+        target = Path(output_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"%PDF-1.4\n% Bowser stub PDF\n%%EOF\n")
+        if callback is not None:
+            callback(True)
 
     def extract_page_text(self, callback: TextCallback) -> None:
         if self._stub_page_text:
@@ -151,6 +287,15 @@ class StubViewport(QFrame):
 
     def set_stub_capture_png_bytes(self, data: bytes) -> None:
         self._stub_png_bytes = data
+
+    def set_stub_icon_bytes(self, data: bytes) -> None:
+        self._stub_icon_bytes = data
+
+    def trigger_stub_icon(self, data: bytes | None = None) -> None:
+        if data is not None:
+            self._stub_icon_bytes = data
+        if self._on_icon_changed is not None and self._stub_icon_bytes:
+            self._on_icon_changed(self._stub_icon_bytes)
 
     def apply_redaction(self, script: str, callback: IntCallback) -> None:
         self.redaction_active = True
@@ -170,6 +315,9 @@ class StubViewport(QFrame):
             self.fail_next_capture = False
             raise RuntimeError("Simulated capture failure")
         callback(self._stub_png_bytes)
+
+    def capture_thumbnail(self, callback: BytesCallback) -> None:
+        callback(b"" if self._disposed else self._stub_png_bytes)
 
     def load_url(self, url: str) -> None:
         target = url.strip() or "about:blank"
@@ -202,7 +350,35 @@ class StubViewport(QFrame):
         return self._title
 
     def reload(self) -> None:
+        self.reload_count += 1
         self._apply_navigation(self.current_url())
+
+    def hard_reload(self) -> None:
+        self.hard_reload_count += 1
+        self._apply_navigation(self.current_url())
+
+    def zoom_in(self) -> float:
+        self.zoom_factor = round(min(3.0, self.zoom_factor + 0.10), 2)
+        return self.zoom_factor
+
+    def zoom_out(self) -> float:
+        self.zoom_factor = round(max(0.25, self.zoom_factor - 0.10), 2)
+        return self.zoom_factor
+
+    def reset_zoom(self) -> float:
+        self.zoom_factor = 1.0
+        return self.zoom_factor
+
+    def find_text(self, query: str, *, backward: bool = False) -> None:
+        self.find_queries.append((query, bool(backward)))
+
+    def clear_find(self) -> None:
+        self.find_cleared_count += 1
+
+    def scroll_by(self, dx: float, dy: float) -> None:
+        self.scroll_x += float(dx)
+        self.scroll_y += float(dy)
+        self.scroll_calls.append((float(dx), float(dy)))
 
     def can_go_back(self) -> bool:
         return self._history_index > 0
@@ -227,4 +403,14 @@ class StubViewport(QFrame):
         self._on_load_progress = None
         self._on_load_finished = None
         self._on_ai_action_requested = None
+        self._on_ai_context_action = None
+        self._on_search_google_side_panel = None
+        self._on_read_aloud = None
+        self._on_selection_quick_pill_requested = None
+        self._on_selection_dismissed = None
+        self._on_create_window = None
+        self._on_window_close_requested = None
+        self._on_audible_changed = None
+        self._on_icon_changed = None
+        self._on_permission_requested = None
         self.deleteLater()

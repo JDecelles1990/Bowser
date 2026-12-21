@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
-EdgeKind = Literal["top_center", "middle_right"]
+EdgeKind = Literal["top_center", "middle_right", "middle_left"]
+RectTuple = tuple[float, float, float, float]
 
 
 class HoverState(str, Enum):
@@ -61,6 +63,42 @@ def middle_right_zone() -> HoverZoneConfig:
     )
 
 
+def middle_left_zone() -> HoverZoneConfig:
+    """Create config for the Middle-Left Tab Rail hotspot (middle 25% height, x <= 6px)."""
+    return HoverZoneConfig(
+        name="middle_left",
+        edge="middle_left",
+        band_ratio=0.25,
+        edge_px=6,
+        dwell_ms=220.0,
+        exit_grace_ms=350.0,
+        cooldown_ms=250.0,
+        suppress_while_mouse_pressed=True,
+    )
+
+
+def rect_contains(rect: RectTuple, x: float, y: float) -> bool:
+    """Return True if point (x, y) lies inside (rx, ry, rw, rh)."""
+    rx, ry, rw, rh = rect
+    return rw > 0 and rh > 0 and rx <= x <= rx + rw and ry <= y <= ry + rh
+
+
+def bridge_rect(rail_rect: RectTuple, card_rect: RectTuple) -> RectTuple | None:
+    """Return the horizontal gap rect connecting rail_rect's right edge to card_rect's left edge."""
+    if rail_rect[2] <= 0 or rail_rect[3] <= 0 or card_rect[2] <= 0 or card_rect[3] <= 0:
+        return None
+    left = rail_rect[0] + rail_rect[2]
+    right = card_rect[0]
+    if right <= left:
+        return None
+    return (left, card_rect[1], right - left, card_rect[3])
+
+
+def point_in_overlay_union(x: float, y: float, rects: Iterable[RectTuple]) -> bool:
+    """Return True if point (x, y) lies inside any rect in `rects`."""
+    return any(rect_contains(r, x, y) for r in rects)
+
+
 class EdgeHoverController:
     """Deterministic dwell/grace/cooldown state machine for edge overlays."""
 
@@ -105,6 +143,12 @@ class EdgeHoverController:
             top = (win_h - band_h) / 2.0
             bottom = top + band_h
             return x >= (win_w - self.config.edge_px) and top <= y <= bottom
+
+        if self.config.edge == "middle_left":
+            band_h = win_h * self.config.band_ratio
+            top = (win_h - band_h) / 2.0
+            bottom = top + band_h
+            return x <= self.config.edge_px and top <= y <= bottom
 
         return False
 

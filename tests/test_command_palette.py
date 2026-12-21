@@ -81,9 +81,11 @@ def test_main_window_command_palette_keyboard_navigation(
         assert win.command_palette.parent() is win
         assert win.command_palette.isVisible() is True
 
-        # Prefix '>' lists Bowser commands including Capture Sanitized Evidence
+        # Prefix '>' lists Bowser commands including Capture Sanitized Evidence, Read Aloud, Detach & Bubble
         win.command_palette.search_input.setText(">")
-        assert len(win.command_palette.filtered_items) == 9
+        assert len(win.command_palette.filtered_items) == 19
+        cmd_ids = {it.item_id for it in win.command_palette.filtered_items}
+        assert {"cmd:read_aloud_tts", "cmd:detach_tab", "cmd:toggle_bubble"}.issubset(cmd_ids)
 
         # Arrow Down moves selection, Arrow Up returns, Esc closes
         QTest.keyClick(win.command_palette.search_input, Qt.Key.Key_Down)

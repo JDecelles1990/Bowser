@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +23,34 @@ class ProfileManager:
         profiles_root: Path,
         *,
         url_request_interceptor: Any | None = None,
+        download_handler: Callable[[Any, str, bool], None] | None = None,
     ) -> None:
         self.profiles_root = Path(profiles_root)
         self._profiles: dict[str, Any] = {}
         self._active_viewports: set[ViewportProtocol] = set()
         # Keep a strong reference so Chromium IO-thread never sees a GC'd interceptor.
         self._url_request_interceptor: Any | None = url_request_interceptor
+        self._download_handler: Callable[[Any, str, bool], None] | None = download_handler
+        self._download_connections: list[tuple[Any, Any]] = []
+
+    def set_download_handler(
+        self,
+        handler: Callable[[Any, str, bool], None] | None,
+    ) -> None:
+        """Register callback `(download_request, profile_key, is_ephemeral)` for all profiles."""
+        self._download_handler = handler
+
+    def _wire_download_signal(self, profile: Any, profile_key: str, is_ephemeral: bool) -> None:
+        sig = getattr(profile, "downloadRequested", None)
+        if sig is None:
+            return
+
+        def _on_download(req: Any, pk: str = profile_key, eph: bool = is_ephemeral) -> None:
+            if self._download_handler is not None:
+                self._download_handler(req, pk, eph)
+
+        sig.connect(_on_download)
+        self._download_connections.append((profile, _on_download))
 
     def register_viewport(self, viewport: ViewportProtocol) -> None:
         """Track an active viewport so shutdown disposes pages before profiles."""
@@ -67,6 +90,7 @@ class ProfileManager:
 
         if self._url_request_interceptor is not None:
             profile.setUrlRequestInterceptor(self._url_request_interceptor)
+        self._wire_download_signal(profile, profile_key, is_ephemeral)
 
         self._profiles[profile_key] = profile
         return profile
@@ -91,6 +115,7 @@ class ProfileManager:
             profile.setHttpUserAgent(MOBILE_USER_AGENT)
         if self._url_request_interceptor is not None:
             profile.setUrlRequestInterceptor(self._url_request_interceptor)
+        self._wire_download_signal(profile, key, False)
 
         self._profiles[key] = profile
         return profile
@@ -108,6 +133,14 @@ class ProfileManager:
 
         # Flush queued page.deleteLater() calls so every QWebEnginePage dies before its profile.
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+        for profile, slot in self._download_connections:
+            try:
+                profile.downloadRequested.disconnect(slot)
+            except Exception:
+                pass
+        self._download_connections.clear()
+        self._download_handler = None
 
         for profile in self._profiles.values():
             try:

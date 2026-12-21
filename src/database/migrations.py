@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Callable
 
+from src.core.adblock_parser import DEFAULT_ADBLOCK_DOMAINS
 from src.core.redaction import DEFAULT_REDACTION_RULES
 from src.database.connection import DatabaseManager
 
@@ -232,10 +233,110 @@ def _migrate_003_redaction_rules(conn: object) -> None:
         )
 
 
+def _migrate_004_tab_favicons(conn: object) -> None:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(tabs)").fetchall()}
+    if "favicon_path" not in cols:
+        conn.execute("ALTER TABLE tabs ADD COLUMN favicon_path TEXT DEFAULT ''")
+
+
+def _migrate_005_side_app_favicons(conn: object) -> None:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(side_apps)").fetchall()}
+    if "favicon_path" not in cols:
+        conn.execute("ALTER TABLE side_apps ADD COLUMN favicon_path TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_006_settings_and_permissions(conn: object) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS site_permissions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            origin TEXT NOT NULL,
+            permission_type TEXT NOT NULL,
+            decision TEXT NOT NULL CHECK (decision IN ('allow', 'deny')),
+            updated_at TEXT NOT NULL,
+            UNIQUE(origin, permission_type)
+        );
+        """
+    )
+
+
+def _migrate_007_downloads(conn: object) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS downloads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            filename TEXT NOT NULL,
+            url TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            mime_type TEXT NOT NULL DEFAULT '',
+            total_bytes INTEGER NOT NULL DEFAULT 0,
+            received_bytes INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'in_progress',
+            workspace_id INTEGER NULL REFERENCES workspaces(id) ON DELETE SET NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NULL
+        );
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_downloads_started_at ON downloads(started_at DESC);"
+    )
+
+
+def _migrate_008_favorite_favicons(conn: object) -> None:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(favorites)").fetchall()}
+    if "favicon_path" not in cols:
+        conn.execute("ALTER TABLE favorites ADD COLUMN favicon_path TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_009_adblock_rules(conn: object) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS adblock_domains (
+            domain TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS adblock_bypasses (
+            domain TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    now = _utc_now_iso()
+    for domain in DEFAULT_ADBLOCK_DOMAINS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO adblock_domains (domain, source, created_at)
+            VALUES (?, 'builtin', ?)
+            """,
+            (domain, now),
+        )
+
+
 MIGRATIONS: tuple[tuple[int, str, MigrationFn], ...] = (
     (1, "001_initial_schema", _migrate_001_initial_schema),
     (2, "002_shield_and_web_memory", _migrate_002_shield_and_web_memory),
     (3, "003_redaction_rules", _migrate_003_redaction_rules),
+    (4, "004_tab_favicons", _migrate_004_tab_favicons),
+    (5, "005_side_app_favicons", _migrate_005_side_app_favicons),
+    (6, "006_settings_and_permissions", _migrate_006_settings_and_permissions),
+    (7, "007_downloads", _migrate_007_downloads),
+    (8, "008_favorite_favicons", _migrate_008_favorite_favicons),
+    (9, "009_adblock_rules", _migrate_009_adblock_rules),
 )
 
 

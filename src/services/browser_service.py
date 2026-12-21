@@ -3,9 +3,25 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from src.core.links_export import (
+    serialize_all_links_json,
+    serialize_favorites_html,
+    serialize_favorites_json,
+    serialize_side_apps_json,
+)
+from src.core.links_import import (
+    ImportSummary,
+    ImportedFavorite,
+    canonicalize_import_url,
+    parse_links_file,
+)
 
 from src.core.models import (
     ArchivedMission,
@@ -17,10 +33,25 @@ from src.core.models import (
     WorkspaceKind,
 )
 from src.core.viewport import normalize_url_input
+from src.database.paths import favicons_root_path
 from src.repositories.browser_repository import BrowserRepository
+from src.services.thumbnail_service import _atomic_write_bytes, _unlink_safe, encode_favicon
 
 DEFAULT_PERSISTENT_ACCENTS = ("#00E5FF", "#A855F7", "#22C55E", "#38BDF8", "#F472B6")
 DEFAULT_EPHEMERAL_ACCENT = "#FF4D2E"
+
+
+def _atomic_write_text(target_path: Path, content: str) -> None:
+    """Atomically write UTF-8 text (without BOM) using a sibling temp file and os.replace."""
+    dest = Path(target_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.parent / f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        tmp_path.write_text(content, encoding="utf-8", newline="\n")
+        os.replace(tmp_path, dest)
+    except Exception:
+        _unlink_safe(tmp_path)
+        raise
 
 
 @dataclass(slots=True)
@@ -210,11 +241,92 @@ class BrowserService:
             is_active=activate,
         )
 
+    def open_tab_adjacent(
+        self,
+        workspace_id: int,
+        url: str,
+        title: str | None = None,
+        *,
+        activate: bool = True,
+    ) -> Tab:
+        """Open a new tab immediately after the active tab in `workspace_id`."""
+        ws = self.repo.get_workspace(workspace_id)
+        if ws is not None and ws.is_hibernated:
+            self.repo.update_workspace(workspace_id, is_hibernated=False)
+        active = self.get_active_tab(workspace_id)
+        normalized = normalize_url_input(url) if url.strip() else "about:blank"
+        effective_title = title or ("New Tab" if normalized == "about:blank" else normalized)
+        return self.repo.create_tab_after(
+            workspace_id=workspace_id,
+            after_tab_id=active.id if active is not None else None,
+            title=effective_title,
+            url=normalized,
+            is_active=activate,
+        )
+
+    def duplicate_active_tab(
+        self,
+        workspace_id: int,
+        live_url: str | None = None,
+        live_title: str | None = None,
+    ) -> Tab:
+        """Duplicate the active tab right after it using `live_url` (or stored URL / about:blank)."""
+        ws = self.repo.get_workspace(workspace_id)
+        if ws is not None and ws.is_hibernated:
+            self.repo.update_workspace(workspace_id, is_hibernated=False)
+
+        active = self.get_active_tab(workspace_id)
+        cleaned_live = (live_url or "").strip()
+        if cleaned_live and cleaned_live.lower() != "about:blank":
+            resolved = cleaned_live
+        elif active is not None and (active.url or "").strip():
+            resolved = active.url.strip()
+        else:
+            resolved = "about:blank"
+
+        if not resolved or resolved.lower() == "about:blank":
+            target_url = "about:blank"
+            target_title = "New Tab"
+        else:
+            target_url = normalize_url_input(resolved)
+            cleaned_title = (live_title or "").strip()
+            fallback_title = (
+                active.title if active is not None and active.title and active.url == target_url else ""
+            )
+            target_title = cleaned_title or fallback_title or target_url
+
+        return self.repo.create_tab_after(
+            workspace_id=workspace_id,
+            after_tab_id=active.id if active is not None else None,
+            title=target_title,
+            url=target_url,
+            is_active=True,
+        )
+
     def activate_tab(self, workspace_id: int, tab_id: int) -> Tab | None:
         ws = self.repo.get_workspace(workspace_id)
         if ws is not None and ws.is_hibernated:
             self.repo.update_workspace(workspace_id, is_hibernated=False)
         return self.repo.set_active_tab(workspace_id, tab_id)
+
+    def move_tab_to_workspace_at(
+        self,
+        tab_id: int,
+        target_workspace_id: int,
+        insert_index: int | None = None,
+        *,
+        activate: bool = True,
+    ) -> Tab | None:
+        """Relocate an existing tab to `target_workspace_id` at `insert_index` atomically."""
+        ws = self.repo.get_workspace(target_workspace_id)
+        if ws is not None and ws.is_hibernated:
+            self.repo.update_workspace(target_workspace_id, is_hibernated=False)
+        return self.repo.move_tab_to_workspace_at(
+            tab_id,
+            target_workspace_id,
+            insert_index,
+            activate=activate,
+        )
 
     def close_tab(self, tab_id: int) -> Tab | None:
         """Close a tab, record it for Ctrl+Shift+T, and return the next active tab."""
@@ -271,11 +383,11 @@ class BrowserService:
         return self.repo.set_active_tab(workspace_id, tabs[next_idx].id)
 
     def jump_to_tab_index(self, workspace_id: int, one_based_index: int) -> Tab | None:
-        """Jump to a 1-based tab position (9 jumps to the last tab if fewer than 9)."""
+        """Jump to a 1-based tab position (9 always jumps to the last tab)."""
         tabs = self.repo.list_tabs(workspace_id)
         if not tabs or one_based_index < 1:
             return None
-        if one_based_index == 9 and len(tabs) < 9:
+        if one_based_index == 9:
             target = tabs[-1]
         elif one_based_index <= len(tabs):
             target = tabs[one_based_index - 1]
@@ -304,11 +416,52 @@ class BrowserService:
     # Favorites
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _canonical_favorite_url(url: str) -> str:
+        raw = (url or "").strip()
+        if not raw:
+            return ""
+        normalized = normalize_url_input(raw)
+        parts = urlsplit(normalized)
+        scheme = parts.scheme.lower()
+        netloc = parts.netloc.lower()
+        path = parts.path.rstrip("/")
+        return urlunsplit((scheme, netloc, path, parts.query, parts.fragment))
+
+    @staticmethod
+    def _origin_of_url(url: str) -> str:
+        parts = urlsplit((url or "").strip())
+        if not parts.scheme or not parts.netloc:
+            return ""
+        return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+
+    @staticmethod
+    def _read_favicon_bytes(
+        favicon_bytes: bytes | None,
+        source_favicon_path: str | Path | None,
+    ) -> bytes | None:
+        if favicon_bytes:
+            return favicon_bytes
+        if source_favicon_path:
+            src_path = Path(source_favicon_path)
+            try:
+                if src_path.is_file():
+                    return src_path.read_bytes()
+            except OSError:
+                return None
+        return None
+
     def list_global_favorites(self) -> list[Favorite]:
         return self.repo.list_favorites(workspace_id=None)
 
     def list_workspace_favorites(self, workspace_id: int) -> list[Favorite]:
         return self.repo.list_favorites(workspace_id=workspace_id)
+
+    def list_all_favorites(self) -> list[Favorite]:
+        return self.repo.list_all_favorites()
+
+    def get_favorite(self, favorite_id: int) -> Favorite | None:
+        return self.repo.get_favorite(favorite_id)
 
     def add_favorite(
         self,
@@ -316,17 +469,145 @@ class BrowserService:
         workspace_id: int | None,
         title: str,
         url: str,
-        icon_emoji: str = "⭐",
+        icon_emoji: str = "",
+        favicon_path: str = "",
+        favicon_bytes: bytes | None = None,
+        source_favicon_path: str | Path | None = None,
+        data_dir: Path | None = None,
     ) -> Favorite:
-        return self.repo.create_favorite(
+        created = self.repo.create_favorite(
             workspace_id=workspace_id,
             title=title,
             url=normalize_url_input(url),
             icon_emoji=icon_emoji,
+            favicon_path=favicon_path,
         )
+        raw_bytes = self._read_favicon_bytes(favicon_bytes, source_favicon_path)
+        if raw_bytes:
+            updated = self.update_favorite_favicon(created.id, raw_bytes, data_dir=data_dir)
+            if updated is not None:
+                return updated
+        return created
 
-    def remove_favorite(self, favorite_id: int) -> bool:
-        return self.repo.delete_favorite(favorite_id)
+    def pin_favorite(
+        self,
+        *,
+        workspace_id: int | None,
+        title: str,
+        url: str,
+        icon_emoji: str = "",
+        favicon_bytes: bytes | None = None,
+        source_favicon_path: str | Path | None = None,
+        data_dir: Path | None = None,
+    ) -> tuple[Favorite, bool]:
+        """Pin a favorite into the target scope without duplicating by canonical URL.
+
+        Returns `(favorite, created)` where `created` is `False` if already pinned.
+        """
+        canon_target = self._canonical_favorite_url(url)
+        existing_list = self.repo.list_favorites(workspace_id=workspace_id)
+        for existing in existing_list:
+            if self._canonical_favorite_url(existing.url) == canon_target:
+                has_icon = bool(existing.favicon_path) and Path(existing.favicon_path).is_file()
+                if not has_icon:
+                    raw_bytes = self._read_favicon_bytes(favicon_bytes, source_favicon_path)
+                    if raw_bytes:
+                        updated = self.update_favorite_favicon(
+                            existing.id, raw_bytes, data_dir=data_dir
+                        )
+                        if updated is not None:
+                            return updated, False
+                return existing, False
+
+        created = self.add_favorite(
+            workspace_id=workspace_id,
+            title=title,
+            url=url,
+            icon_emoji=icon_emoji,
+            favicon_bytes=favicon_bytes,
+            source_favicon_path=source_favicon_path,
+            data_dir=data_dir,
+        )
+        return created, True
+
+    def update_favorite_favicon(
+        self,
+        favorite_id: int,
+        icon_bytes: bytes,
+        *,
+        data_dir: Path | None = None,
+    ) -> Favorite | None:
+        """Encode and persist a 32x32 PNG favicon at favicons/favorite_<id>.png."""
+        if not icon_bytes:
+            return None
+        fav = self.repo.get_favorite(favorite_id)
+        if fav is None:
+            return None
+        try:
+            png_bytes = encode_favicon(icon_bytes)
+        except (OSError, ValueError):
+            return None
+        target = favicons_root_path(self._resolve_data_dir(data_dir)) / f"favorite_{favorite_id}.png"
+        _atomic_write_bytes(target, png_bytes)
+        return self.repo.update_favorite_favicon_path(favorite_id, str(target))
+
+    def toggle_favorite_scope(
+        self,
+        favorite_id: int,
+        active_workspace_id: int,
+    ) -> Favorite | None:
+        """Toggle a favorite between Global (workspace_id=None) and `active_workspace_id`."""
+        fav = self.repo.get_favorite(favorite_id)
+        if fav is None:
+            return None
+        target_ws: int | None = None if fav.workspace_id is not None else active_workspace_id
+        return self.repo.update_favorite_scope(favorite_id, target_ws)
+
+    def refresh_favorite_favicons_for_url(
+        self,
+        url: str,
+        icon_bytes: bytes,
+        *,
+        data_dir: Path | None = None,
+    ) -> int:
+        """Refresh saved favorite favicons matching `url` (or same-origin root favorites)."""
+        if not icon_bytes or not (url or "").strip():
+            return 0
+        canon_page = self._canonical_favorite_url(url)
+        page_origin = self._origin_of_url(canon_page)
+        if not canon_page:
+            return 0
+
+        try:
+            png_bytes = encode_favicon(icon_bytes)
+        except (OSError, ValueError):
+            return 0
+
+        fav_dir = favicons_root_path(self._resolve_data_dir(data_dir))
+        updated_count = 0
+        for fav in self.repo.list_all_favorites():
+            canon_fav = self._canonical_favorite_url(fav.url)
+            exact_match = canon_fav == canon_page
+            parts = urlsplit(canon_fav)
+            is_root_fav = parts.path in ("", "/") and not parts.query
+            same_origin_root = bool(page_origin) and is_root_fav and self._origin_of_url(canon_fav) == page_origin
+            has_file = bool(fav.favicon_path) and Path(fav.favicon_path).is_file()
+            if exact_match or (same_origin_root and not has_file):
+                target = fav_dir / f"favorite_{fav.id}.png"
+                _atomic_write_bytes(target, png_bytes)
+                self.repo.update_favorite_favicon_path(fav.id, str(target))
+                updated_count += 1
+        return updated_count
+
+    def remove_favorite(self, favorite_id: int, *, data_dir: Path | None = None) -> bool:
+        fav = self.repo.get_favorite(favorite_id)
+        removed = self.repo.delete_favorite(favorite_id)
+        if fav is not None and fav.favicon_path:
+            _unlink_safe(Path(fav.favicon_path))
+        _unlink_safe(
+            favicons_root_path(self._resolve_data_dir(data_dir)) / f"favorite_{favorite_id}.png"
+        )
+        return removed
 
     # ------------------------------------------------------------------
     # Side-Apps
@@ -338,20 +619,80 @@ class BrowserService:
     def get_side_app(self, side_app_id: int) -> SideApp | None:
         return self.repo.get_side_app(side_app_id)
 
+    def _resolve_data_dir(self, data_dir: Path | None) -> Path:
+        return (data_dir or self.repo.db.db_path.parent).resolve()
+
     def add_side_app(
         self,
         *,
         title: str,
         url: str,
-        icon_emoji: str = "🌐",
+        icon_emoji: str = "",
         view_mode: SideAppViewMode = "mobile",
+        favicon_path: str = "",
     ) -> SideApp:
         return self.repo.create_side_app(
             title=title.strip() or "Side App",
             url=normalize_url_input(url),
             icon_emoji=icon_emoji,
             view_mode=view_mode,
+            favicon_path=favicon_path,
         )
+
+    def pin_side_app(
+        self,
+        *,
+        title: str,
+        url: str,
+        icon_emoji: str = "",
+        view_mode: SideAppViewMode = "mobile",
+        favicon_bytes: bytes | None = None,
+        source_favicon_path: str | Path | None = None,
+        data_dir: Path | None = None,
+    ) -> SideApp:
+        """Create a pinned Side-App and save a dedicated 32x32 PNG favicon copy if available."""
+        created = self.add_side_app(
+            title=title,
+            url=url,
+            icon_emoji=icon_emoji,
+            view_mode=view_mode,
+            favicon_path="",
+        )
+        raw_bytes = favicon_bytes
+        if not raw_bytes and source_favicon_path:
+            src_path = Path(source_favicon_path)
+            try:
+                if src_path.is_file():
+                    raw_bytes = src_path.read_bytes()
+            except OSError:
+                raw_bytes = None
+        if raw_bytes:
+            updated = self.update_side_app_favicon(created.id, raw_bytes, data_dir=data_dir)
+            if updated is not None:
+                return updated
+        return created
+
+    def update_side_app_favicon(
+        self,
+        side_app_id: int,
+        icon_bytes: bytes,
+        *,
+        data_dir: Path | None = None,
+    ) -> SideApp | None:
+        """Encode and persist a 32x32 PNG favicon for a Side-App at favicons/side_app_<id>.png."""
+        if not icon_bytes:
+            return None
+        app = self.repo.get_side_app(side_app_id)
+        if app is None:
+            return None
+        try:
+            png_bytes = encode_favicon(icon_bytes)
+        except (OSError, ValueError):
+            return None
+
+        target = favicons_root_path(self._resolve_data_dir(data_dir)) / f"side_app_{side_app_id}.png"
+        _atomic_write_bytes(target, png_bytes)
+        return self.repo.update_side_app_favicon_path(side_app_id, str(target))
 
     def set_side_app_view_mode(
         self,
@@ -367,8 +708,160 @@ class BrowserService:
         next_mode: SideAppViewMode = "desktop" if app.view_mode == "mobile" else "mobile"
         return self.repo.update_side_app_view_mode(side_app_id, next_mode)
 
-    def remove_side_app(self, side_app_id: int) -> bool:
-        return self.repo.delete_side_app(side_app_id)
+    def delete_side_app(self, side_app_id: int, *, data_dir: Path | None = None) -> SideApp | None:
+        """Delete a Side-App row and unlink its cached favicon PNG, returning the deleted record."""
+        app = self.repo.get_side_app(side_app_id)
+        removed = self.repo.delete_side_app(side_app_id)
+        if app is not None and app.favicon_path:
+            _unlink_safe(Path(app.favicon_path))
+        _unlink_safe(
+            favicons_root_path(self._resolve_data_dir(data_dir)) / f"side_app_{side_app_id}.png"
+        )
+        return app if removed else None
+
+    def remove_side_app(self, side_app_id: int, *, data_dir: Path | None = None) -> bool:
+        return self.delete_side_app(side_app_id, data_dir=data_dir) is not None
+
+    # ------------------------------------------------------------------
+    # Portable Exports (JSON & Netscape HTML)
+    # ------------------------------------------------------------------
+
+    def _workspace_names_map(self) -> dict[int, str]:
+        return {ws.id: ws.name for ws in self.repo.list_workspaces()}
+
+    def export_side_apps_json(self, target_path: Path) -> int:
+        apps = self.repo.list_side_apps()
+        content = serialize_side_apps_json(apps)
+        _atomic_write_text(target_path, content)
+        return len(apps)
+
+    def export_favorites_json(self, target_path: Path) -> int:
+        favorites = self.repo.list_all_favorites()
+        content = serialize_favorites_json(favorites, self._workspace_names_map())
+        _atomic_write_text(target_path, content)
+        return len(favorites)
+
+    def export_favorites_html(self, target_path: Path) -> int:
+        favorites = self.repo.list_all_favorites()
+        content = serialize_favorites_html(favorites, self._workspace_names_map())
+        _atomic_write_text(target_path, content)
+        return len(favorites)
+
+    def export_all_links_json(self, target_path: Path) -> tuple[int, int]:
+        apps = self.repo.list_side_apps()
+        favorites = self.repo.list_all_favorites()
+        content = serialize_all_links_json(apps, favorites, self._workspace_names_map())
+        _atomic_write_text(target_path, content)
+        return len(apps), len(favorites)
+
+    def import_links_from_file(
+        self,
+        source_path: Path,
+        favorite_target: str = "auto",
+        active_workspace_id: int | None = None,
+    ) -> ImportSummary:
+        """Read-only parse and atomically import Right Sidebar websites and Favorites."""
+        target_mode = (favorite_target or "auto").strip().lower()
+        if target_mode not in ("auto", "global", "active_workspace"):
+            raise ValueError(f"Unsupported favorite import target: {favorite_target!r}")
+
+        src = Path(source_path)
+        raw_text = src.read_text(encoding="utf-8", errors="replace")
+        bundle = parse_links_file(raw_text, filename_hint=src.name)
+
+        persistent_workspaces = self.repo.list_workspaces(kind="persistent")
+        persistent_by_name = {ws.name.casefold(): ws.id for ws in persistent_workspaces}
+        persistent_ids = {ws.id for ws in persistent_workspaces}
+
+        def _resolve_target_ws_id(fav: ImportedFavorite) -> int | None:
+            if target_mode == "global":
+                return None
+            if target_mode == "active_workspace":
+                if active_workspace_id is not None and active_workspace_id in persistent_ids:
+                    return active_workspace_id
+                return None
+            # "auto"
+            if fav.scope == "global" or not fav.workspace_name:
+                return None
+            return persistent_by_name.get(fav.workspace_name.casefold(), None)
+
+        imported_side_apps = 0
+        skipped_side_apps = 0
+        imported_favorites = 0
+        skipped_favorites = 0
+
+        with self.repo.db.transaction() as tx:
+            existing_side_rows = tx.execute(
+                "SELECT url, sort_order FROM side_apps"
+            ).fetchall()
+            seen_side_urls: set[str] = set()
+            next_side_order = 0
+            for row in existing_side_rows:
+                canon = canonicalize_import_url(str(row["url"]))
+                if canon:
+                    seen_side_urls.add(canon)
+                next_side_order = max(next_side_order, int(row["sort_order"]) + 1)
+
+            for app in bundle.side_apps:
+                canon = canonicalize_import_url(app.url)
+                if not canon or canon in seen_side_urls:
+                    skipped_side_apps += 1
+                    continue
+                icon_emoji = "" if app.icon_emoji == "📌" else app.icon_emoji
+                tx.execute(
+                    """
+                    INSERT INTO side_apps (title, url, icon_emoji, view_mode, sort_order, favicon_path)
+                    VALUES (?, ?, ?, ?, ?, '')
+                    """,
+                    (app.title, app.url, icon_emoji, app.view_mode, next_side_order),
+                )
+                seen_side_urls.add(canon)
+                next_side_order += 1
+                imported_side_apps += 1
+
+            existing_fav_rows = tx.execute(
+                "SELECT workspace_id, url, sort_order FROM favorites"
+            ).fetchall()
+            seen_fav_keys: set[tuple[int | None, str]] = set()
+            next_fav_orders: dict[int | None, int] = {}
+            for row in existing_fav_rows:
+                ws_id = int(row["workspace_id"]) if row["workspace_id"] is not None else None
+                canon = canonicalize_import_url(str(row["url"]))
+                if canon:
+                    seen_fav_keys.add((ws_id, canon))
+                next_fav_orders[ws_id] = max(
+                    next_fav_orders.get(ws_id, 0),
+                    int(row["sort_order"]) + 1,
+                )
+
+            for fav in bundle.favorites:
+                dest_ws_id = _resolve_target_ws_id(fav)
+                canon = canonicalize_import_url(fav.url)
+                key = (dest_ws_id, canon)
+                if not canon or key in seen_fav_keys:
+                    skipped_favorites += 1
+                    continue
+                icon_emoji = "" if fav.icon_emoji == "📌" else fav.icon_emoji
+                sort_order = next_fav_orders.get(dest_ws_id, 0)
+                tx.execute(
+                    """
+                    INSERT INTO favorites (workspace_id, title, url, icon_emoji, sort_order, favicon_path)
+                    VALUES (?, ?, ?, ?, ?, '')
+                    """,
+                    (dest_ws_id, fav.title, fav.url, icon_emoji, sort_order),
+                )
+                seen_fav_keys.add(key)
+                next_fav_orders[dest_ws_id] = sort_order + 1
+                imported_favorites += 1
+
+        return ImportSummary(
+            imported_side_apps=imported_side_apps,
+            skipped_side_apps=skipped_side_apps,
+            imported_favorites=imported_favorites,
+            skipped_favorites=skipped_favorites,
+            skipped_invalid=bundle.skipped_invalid,
+            detected_format=bundle.detected_format,
+        )
 
     # ------------------------------------------------------------------
     # Overview Filtering

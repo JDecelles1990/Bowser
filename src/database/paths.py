@@ -36,3 +36,13 @@ def captures_root_path(data_dir: Path) -> Path:
 def handoff_root_path(data_dir: Path) -> Path:
     """Return the T-Notes handoff directory within the data directory."""
     return data_dir / "handoff"
+
+
+def thumbnails_root_path(data_dir: Path) -> Path:
+    """Return the tab thumbnails directory within the data directory."""
+    return data_dir / "thumbnails"
+
+
+def favicons_root_path(data_dir: Path) -> Path:
+    """Return the tab favicons directory within the data directory."""
+    return data_dir / "favicons"

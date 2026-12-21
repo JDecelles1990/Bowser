@@ -44,6 +44,7 @@ def _row_to_tab(row: sqlite3.Row) -> Tab:
         is_active=bool(row["is_active"]),
         sort_order=int(row["sort_order"]),
         last_accessed_at=str(row["last_accessed_at"]),
+        favicon_path=str(row["favicon_path"] or "") if "favicon_path" in row.keys() else "",
     )
 
 
@@ -56,6 +57,7 @@ def _row_to_favorite(row: sqlite3.Row) -> Favorite:
         url=str(row["url"]),
         icon_emoji=str(row["icon_emoji"]),
         sort_order=int(row["sort_order"]),
+        favicon_path=str(row["favicon_path"] or "") if "favicon_path" in row.keys() else "",
     )
 
 
@@ -67,6 +69,7 @@ def _row_to_side_app(row: sqlite3.Row) -> SideApp:
         icon_emoji=str(row["icon_emoji"]),
         view_mode=row["view_mode"],
         sort_order=int(row["sort_order"]),
+        favicon_path=str(row["favicon_path"] or "") if "favicon_path" in row.keys() else "",
     )
 
 
@@ -245,6 +248,52 @@ class BrowserRepository:
         assert created is not None
         return created
 
+    def create_tab_after(
+        self,
+        *,
+        workspace_id: int,
+        after_tab_id: int | None,
+        title: str,
+        url: str,
+        is_active: bool = True,
+    ) -> Tab:
+        """Create a tab immediately after `after_tab_id` and re-index sort_order atomically."""
+        now = _utc_now_iso()
+        with self.db.transaction() as tx:
+            siblings = tx.execute(
+                "SELECT id FROM tabs WHERE workspace_id = ? ORDER BY sort_order ASC, id ASC",
+                (workspace_id,),
+            ).fetchall()
+            existing_ids = [int(row["id"]) for row in siblings]
+
+            if is_active:
+                tx.execute(
+                    "UPDATE tabs SET is_active = 0 WHERE workspace_id = ?",
+                    (workspace_id,),
+                )
+            cur = tx.execute(
+                """
+                INSERT INTO tabs
+                    (workspace_id, title, url, thumbnail_path, is_active, sort_order, last_accessed_at)
+                VALUES (?, ?, ?, NULL, ?, 0, ?)
+                """,
+                (workspace_id, title, url, 1 if is_active else 0, now),
+            )
+            new_tab_id = int(cur.lastrowid)
+
+            if after_tab_id is not None and after_tab_id in existing_ids:
+                insert_at = existing_ids.index(after_tab_id) + 1
+                existing_ids.insert(insert_at, new_tab_id)
+            else:
+                existing_ids.append(new_tab_id)
+
+            for idx, tid in enumerate(existing_ids):
+                tx.execute("UPDATE tabs SET sort_order = ? WHERE id = ?", (idx, tid))
+
+        created = self.get_tab(new_tab_id)
+        assert created is not None
+        return created
+
     def set_active_tab(self, workspace_id: int, tab_id: int) -> Tab | None:
         now = _utc_now_iso()
         with self.db.transaction() as tx:
@@ -255,6 +304,69 @@ class BrowserRepository:
             )
         return self.get_tab(tab_id)
 
+    def move_tab_to_workspace_at(
+        self,
+        tab_id: int,
+        target_workspace_id: int,
+        insert_index: int | None = None,
+        *,
+        activate: bool = True,
+    ) -> Tab | None:
+        """Atomically relocate a tab to `target_workspace_id` at `insert_index` and re-index sort_order."""
+        now = _utc_now_iso()
+        with self.db.transaction() as tx:
+            src_row = tx.execute(
+                "SELECT id, workspace_id FROM tabs WHERE id = ?",
+                (tab_id,),
+            ).fetchone()
+            if src_row is None:
+                return None
+            source_ws_id = int(src_row["workspace_id"])
+
+            target_rows = tx.execute(
+                "SELECT id FROM tabs WHERE workspace_id = ? AND id != ? ORDER BY sort_order ASC, id ASC",
+                (target_workspace_id, tab_id),
+            ).fetchall()
+            target_ids = [int(row["id"]) for row in target_rows]
+
+            if insert_index is None:
+                clamped_idx = len(target_ids)
+            else:
+                clamped_idx = max(0, min(int(insert_index), len(target_ids)))
+            target_ids.insert(clamped_idx, tab_id)
+
+            if source_ws_id != target_workspace_id:
+                tx.execute(
+                    "UPDATE tabs SET workspace_id = ?, is_active = 0 WHERE id = ?",
+                    (target_workspace_id, tab_id),
+                )
+                rem_rows = tx.execute(
+                    "SELECT id, is_active FROM tabs WHERE workspace_id = ? ORDER BY sort_order ASC, id ASC",
+                    (source_ws_id,),
+                ).fetchall()
+                for idx, rem in enumerate(rem_rows):
+                    tx.execute("UPDATE tabs SET sort_order = ? WHERE id = ?", (idx, int(rem["id"])))
+                if rem_rows and not any(int(rem["is_active"]) for rem in rem_rows):
+                    tx.execute(
+                        "UPDATE tabs SET is_active = 1 WHERE id = ?",
+                        (int(rem_rows[0]["id"]),),
+                    )
+
+            if activate:
+                tx.execute(
+                    "UPDATE tabs SET is_active = 0 WHERE workspace_id = ?",
+                    (target_workspace_id,),
+                )
+                tx.execute(
+                    "UPDATE tabs SET is_active = 1, last_accessed_at = ? WHERE id = ?",
+                    (now, tab_id),
+                )
+
+            for idx, tid in enumerate(target_ids):
+                tx.execute("UPDATE tabs SET sort_order = ? WHERE id = ?", (idx, tid))
+
+        return self.get_tab(tab_id)
+
     def update_tab(
         self,
         tab_id: int,
@@ -262,6 +374,7 @@ class BrowserRepository:
         title: str | None = None,
         url: str | None = None,
         thumbnail_path: str | None = None,
+        favicon_path: str | None = None,
         touch_accessed: bool = False,
     ) -> Tab | None:
         fields: list[str] = []
@@ -274,7 +387,10 @@ class BrowserRepository:
             values.append(url)
         if thumbnail_path is not None:
             fields.append("thumbnail_path = ?")
-            values.append(thumbnail_path)
+            values.append(None if thumbnail_path == "" else thumbnail_path)
+        if favicon_path is not None:
+            fields.append("favicon_path = ?")
+            values.append(favicon_path)
         if touch_accessed:
             fields.append("last_accessed_at = ?")
             values.append(_utc_now_iso())
@@ -374,6 +490,13 @@ class BrowserRepository:
         ).fetchall()
         return [_row_to_favorite(row) for row in rows]
 
+    def get_favorite(self, favorite_id: int) -> Favorite | None:
+        row = self.db.connection.execute(
+            "SELECT * FROM favorites WHERE id = ?",
+            (favorite_id,),
+        ).fetchone()
+        return _row_to_favorite(row) if row is not None else None
+
     def create_favorite(
         self,
         *,
@@ -381,6 +504,7 @@ class BrowserRepository:
         title: str,
         url: str,
         icon_emoji: str,
+        favicon_path: str = "",
         sort_order: int | None = None,
     ) -> Favorite:
         with self.db.transaction() as tx:
@@ -397,15 +521,56 @@ class BrowserRepository:
                 sort_order = int(row["next_order"]) if row is not None else 0
             cur = tx.execute(
                 """
-                INSERT INTO favorites (workspace_id, title, url, icon_emoji, sort_order)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO favorites (workspace_id, title, url, icon_emoji, sort_order, favicon_path)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (workspace_id, title, url, icon_emoji, sort_order),
+                (workspace_id, title, url, icon_emoji, sort_order, favicon_path),
             )
             fav_id = int(cur.lastrowid)
-        row = self.db.connection.execute("SELECT * FROM favorites WHERE id = ?", (fav_id,)).fetchone()
-        assert row is not None
-        return _row_to_favorite(row)
+        created = self.get_favorite(fav_id)
+        assert created is not None
+        return created
+
+    def update_favorite_favicon_path(
+        self,
+        favorite_id: int,
+        favicon_path: str,
+    ) -> Favorite | None:
+        with self.db.transaction() as tx:
+            tx.execute(
+                "UPDATE favorites SET favicon_path = ? WHERE id = ?",
+                (favicon_path, favorite_id),
+            )
+        return self.get_favorite(favorite_id)
+
+    def update_favorite_scope(
+        self,
+        favorite_id: int,
+        workspace_id: int | None,
+    ) -> Favorite | None:
+        """Move a favorite to Global (None) or a workspace with atomic next_order."""
+        with self.db.transaction() as tx:
+            existing = tx.execute(
+                "SELECT id FROM favorites WHERE id = ?",
+                (favorite_id,),
+            ).fetchone()
+            if existing is None:
+                return None
+            if workspace_id is None:
+                row = tx.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM favorites WHERE workspace_id IS NULL"
+                ).fetchone()
+            else:
+                row = tx.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM favorites WHERE workspace_id = ?",
+                    (workspace_id,),
+                ).fetchone()
+            next_order = int(row["next_order"]) if row is not None else 0
+            tx.execute(
+                "UPDATE favorites SET workspace_id = ?, sort_order = ? WHERE id = ?",
+                (workspace_id, next_order, favorite_id),
+            )
+        return self.get_favorite(favorite_id)
 
     def delete_favorite(self, favorite_id: int) -> bool:
         with self.db.transaction() as tx:
@@ -434,8 +599,9 @@ class BrowserRepository:
         *,
         title: str,
         url: str,
-        icon_emoji: str = "🌐",
+        icon_emoji: str = "",
         view_mode: SideAppViewMode = "mobile",
+        favicon_path: str = "",
         sort_order: int | None = None,
     ) -> SideApp:
         with self.db.transaction() as tx:
@@ -446,15 +612,27 @@ class BrowserRepository:
                 sort_order = int(row["next_order"]) if row is not None else 0
             cur = tx.execute(
                 """
-                INSERT INTO side_apps (title, url, icon_emoji, view_mode, sort_order)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO side_apps (title, url, icon_emoji, view_mode, sort_order, favicon_path)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (title, url, icon_emoji, view_mode, sort_order),
+                (title, url, icon_emoji, view_mode, sort_order, favicon_path),
             )
             app_id = int(cur.lastrowid)
         created = self.get_side_app(app_id)
         assert created is not None
         return created
+
+    def update_side_app_favicon_path(
+        self,
+        side_app_id: int,
+        favicon_path: str,
+    ) -> SideApp | None:
+        with self.db.transaction() as tx:
+            tx.execute(
+                "UPDATE side_apps SET favicon_path = ? WHERE id = ?",
+                (favicon_path, side_app_id),
+            )
+        return self.get_side_app(side_app_id)
 
     def update_side_app_view_mode(
         self,

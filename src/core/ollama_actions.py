@@ -17,8 +17,20 @@ OLLAMA_EMBED_NUM_CTX = 2048
 OLLAMA_EMBED_NUM_GPU = 0
 
 MAX_USER_INPUT_CHARS = 28_000
+MAX_SELECTION_CHARS = 8_000
 
 _FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*\n?(.*?)\n?```", re.IGNORECASE | re.DOTALL)
+
+
+def normalize_selection_text(text: str, max_chars: int = MAX_SELECTION_CHARS) -> str:
+    """Normalize line separators (including Qt/Chromium U+2029) and clip highlighted text."""
+    if not text:
+        return ""
+    normalized = text.replace("\u2029", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = normalized.strip()
+    if max_chars > 0 and len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars].strip()
+    return cleaned
 
 
 class VisionTriageResult(BaseModel):
@@ -154,15 +166,72 @@ OLLAMA_ACTIONS: dict[str, OllamaActionSpec] = {
             "Do not wrap the JSON in markdown code fences and do not add extra keys or prose."
         ),
     ),
+    "explain_selection": OllamaActionSpec(
+        action_id="explain_selection",
+        label="Explain Selection",
+        emoji="💡",
+        temperature=0.1,
+        system_prompt=(
+            "You are Bowser's concise explainer. "
+            "Explain the highlighted term, concept, or passage clearly and concisely in plain text. "
+            "Do not include markdown code fences or closing remarks. "
+            "If the input lacks enough context to explain accurately, briefly state what is missing instead of guessing."
+        ),
+    ),
+    "translate_fr_to_en": OllamaActionSpec(
+        action_id="translate_fr_to_en",
+        label="Translate FR → EN",
+        emoji="🌐",
+        temperature=0.1,
+        system_prompt=(
+            "You are Bowser's French-to-English translator. "
+            "Translate the provided French text into clear, natural English, preserving technical terms and identifiers. "
+            "Return ONLY the translated text. No preamble, no quotes, no markdown fences, and no closing remarks."
+        ),
+    ),
+    "translate_en_to_fr": OllamaActionSpec(
+        action_id="translate_en_to_fr",
+        label="Translate EN → FR",
+        emoji="🌐",
+        temperature=0.1,
+        system_prompt=(
+            "You are Bowser's English-to-Canadian-French (fr-CA) translator. "
+            "Translate the provided English text into natural Canadian French, preserving standard IT terms and acronyms where appropriate. "
+            "Return ONLY the translated text. No preamble, no quotes, no markdown fences, and no closing remarks."
+        ),
+    ),
+    "explain_and_translate": OllamaActionSpec(
+        action_id="explain_and_translate",
+        label="Explain & Translate",
+        emoji="✨",
+        temperature=0.1,
+        system_prompt=(
+            "You are Bowser's bilingual explanation and translation assistant for English and Canadian French (fr-CA). "
+            "Respond with exactly two compact plain-text sections: "
+            "'Explanation:' followed by a brief, clear explanation of the highlighted text, then "
+            "'Translation (FR ⇄ EN):' translating English into natural Canadian French or French into natural English. "
+            "If context is missing to explain accurately, briefly say what is missing instead of guessing. "
+            "No preamble, no markdown code fences, and no filler."
+        ),
+    ),
 }
 
-ACTION_ORDER: tuple[str, ...] = (
+PAGE_ACTION_ORDER: tuple[str, ...] = (
     "summarize_page",
     "explain_error",
     "translate_en_fr",
     "extract_markdown_table",
     "vision_triage",
 )
+
+SELECTION_ACTION_ORDER: tuple[str, ...] = (
+    "explain_selection",
+    "translate_fr_to_en",
+    "translate_en_to_fr",
+    "explain_and_translate",
+)
+
+ACTION_ORDER: tuple[str, ...] = (*PAGE_ACTION_ORDER, *SELECTION_ACTION_ORDER)
 
 
 def get_action_spec(action_id: str) -> OllamaActionSpec:
@@ -175,15 +244,26 @@ def list_action_specs() -> list[OllamaActionSpec]:
     return [OLLAMA_ACTIONS[aid] for aid in ACTION_ORDER]
 
 
+def list_page_action_specs() -> list[OllamaActionSpec]:
+    """Return the 5 page-level micro-skills in display order."""
+    return [OLLAMA_ACTIONS[aid] for aid in PAGE_ACTION_ORDER]
+
+
+def list_selection_action_specs() -> list[OllamaActionSpec]:
+    """Return the 4 highlighted-text selection micro-skills in display order."""
+    return [OLLAMA_ACTIONS[aid] for aid in SELECTION_ACTION_ORDER]
+
+
 def select_context_menu_actions(selected_text: str) -> tuple[str, ...]:
     """Return action IDs appropriate for whether the user highlighted text on the page."""
-    if (selected_text or "").strip():
+    if normalize_selection_text(selected_text):
         return (
+            "explain_selection",
+            "translate_fr_to_en",
+            "translate_en_to_fr",
+            "explain_and_translate",
             "explain_error",
-            "translate_en_fr",
             "extract_markdown_table",
-            "summarize_page",
-            "vision_triage",
         )
     return ("summarize_page", "vision_triage")
 
@@ -197,7 +277,7 @@ def build_chat_messages(
     image_bytes: bytes | None = None,
 ) -> list[dict[str, Any]]:
     """Build Ollama /api/chat messages with 100% static system prompt for KV-cache reuse."""
-    clipped = (user_text or "").strip()[:MAX_USER_INPUT_CHARS]
+    clipped = normalize_selection_text(user_text or "", max_chars=MAX_USER_INPUT_CHARS)
     parts: list[str] = []
     if page_title.strip():
         parts.append(f"Page Title: {page_title.strip()}")

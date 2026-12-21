@@ -42,6 +42,22 @@ def hostname_matches(hostname: str, pattern: str) -> bool:
     return host == pat
 
 
+def domain_in_set(hostname: str, domains: frozenset[str]) -> bool:
+    """Return True if `hostname` or any parent suffix exists in `domains` (O(labels))."""
+    host = normalize_hostname(hostname)
+    if not host or not domains:
+        return False
+    current = host
+    while current:
+        if current in domains:
+            return True
+        dot = current.find(".")
+        if dot < 0:
+            break
+        current = current[dot + 1 :]
+    return False
+
+
 def scrub_tracking_params(url: str) -> str:
     """Strip common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`).
 
@@ -82,6 +98,9 @@ class ShieldSnapshot:
 
     shielded_patterns: tuple[str, ...] = ()
     oauth_allowlist: tuple[tuple[str, str], ...] = ()
+    adblock_enabled: bool = True
+    adblock_domains: frozenset[str] = frozenset()
+    adblock_bypasses: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,14 +165,29 @@ class ShieldPolicy:
             snap = self._snapshot
         return any(hostname_matches(host, pat) for pat in snap.shielded_patterns)
 
+    def is_adblock_enabled(self) -> bool:
+        """Return True when global built-in ad-blocking is enabled."""
+        with self._lock:
+            return self._snapshot.adblock_enabled
+
+    def is_adblock_bypassed(self, hostname: str) -> bool:
+        """Return True if `hostname` (or parent domain) is paused in ad-block bypasses."""
+        host = normalize_hostname(hostname)
+        if not host:
+            return False
+        with self._lock:
+            snap = self._snapshot
+        return domain_in_set(host, snap.adblock_bypasses)
+
     def evaluate(
         self,
         url: str,
         method: str,
         *,
         is_main_frame: bool = True,
+        first_party_host: str = "",
     ) -> ShieldDecision:
-        """Evaluate an HTTP request for tracking-param scrubbing and Read-Only blocking."""
+        """Evaluate an HTTP request for tracking scrub, ad-block, and Read-Only blocking."""
         upper_method = (method or "GET").strip().upper() or "GET"
         try:
             parsed = urlsplit(url)
@@ -174,6 +208,15 @@ class ShieldPolicy:
                     url=url,
                     scrubbed_url=scrubbed,
                 )
+
+        if not is_main_frame and scheme in ("http", "https") and hostname:
+            with self._lock:
+                snap_ab = self._snapshot
+            if snap_ab.adblock_enabled and snap_ab.adblock_domains:
+                fp_host = normalize_hostname(first_party_host)
+                if not (fp_host and domain_in_set(fp_host, snap_ab.adblock_bypasses)):
+                    if domain_in_set(hostname, snap_ab.adblock_domains):
+                        return ShieldDecision("block", "adblock", hostname, upper_method, url)
 
         if upper_method in SAFE_HTTP_METHODS:
             return ShieldDecision("allow", "safe_method", hostname, upper_method, url)

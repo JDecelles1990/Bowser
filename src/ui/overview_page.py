@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QMimeData, QPoint, Qt, Signal
-from PySide6.QtGui import QDrag, QDragEnterEvent, QDropEvent, QMouseEvent
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QDrag, QDragEnterEvent, QDropEvent, QIcon, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -24,23 +27,80 @@ from src.ui.overlays import _make_emoji_btn
 MIME_TAB_ID = "application/x-bowser-tab-id"
 
 
+def _configure_favorite_chip(chip: QPushButton, fav: Favorite) -> None:
+    """Apply cached 16x16 favicon icon (or clean label without 📌) to an Overview chip."""
+    chip.setProperty("class", "FavoriteChip")
+    chip.setToolTip(fav.url)
+    chip.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    pixmap: QPixmap | None = None
+    if fav.favicon_path:
+        fpath = Path(fav.favicon_path)
+        if fpath.is_file():
+            loaded = QPixmap(str(fpath))
+            if not loaded.isNull():
+                pixmap = loaded
+
+    if pixmap is not None:
+        scaled = pixmap.scaled(
+            16,
+            16,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        chip.setIcon(QIcon(scaled))
+        chip.setIconSize(QSize(16, 16))
+        chip.setText(fav.title)
+    else:
+        emoji = (fav.icon_emoji or "").strip()
+        chip.setText(f"{emoji} {fav.title}" if emoji and emoji != "📌" else fav.title)
+
+
 class TabCard(QFrame):
     """Draggable tab card rendered inside a Persistent Workspace Column."""
 
     activated = Signal(int, int)
     close_requested = Signal(int)
+    mute_toggled = Signal(int)
 
-    def __init__(self, tab: Tab, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        tab: Tab,
+        parent: QWidget | None = None,
+        *,
+        thumb_bytes: bytes | None = None,
+        audio_state: tuple[bool, bool] = (False, False),
+    ) -> None:
         super().__init__(parent)
         self.tab = tab
         self.setObjectName("TabCard")
         self.setProperty("active", tab.is_active)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._drag_start_pos: QPoint | None = None
+        self.thumb_label: QLabel | None = None
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 8, 8, 8)
         layout.setSpacing(6)
+
+        if thumb_bytes:
+            pixmap = QPixmap()
+            if pixmap.loadFromData(thumb_bytes) and not pixmap.isNull():
+                scaled = pixmap.scaled(
+                    64,
+                    36,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                if scaled.width() > 64 or scaled.height() > 36:
+                    crop_x = max(0, (scaled.width() - 64) // 2)
+                    crop_y = max(0, (scaled.height() - 36) // 2)
+                    scaled = scaled.copy(crop_x, crop_y, 64, 36)
+                self.thumb_label = QLabel(self)
+                self.thumb_label.setObjectName("TabCardThumb")
+                self.thumb_label.setFixedSize(64, 36)
+                self.thumb_label.setPixmap(scaled)
+                layout.addWidget(self.thumb_label)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
@@ -57,10 +117,21 @@ class TabCard(QFrame):
         text_col.addWidget(title_lbl)
         text_col.addWidget(url_lbl)
 
+        is_audible, is_muted = audio_state
+        self.mute_btn = _make_emoji_btn(
+            "🔇" if is_muted else "🔊",
+            "Unmute tab" if is_muted else "Mute tab",
+            self,
+            object_name="TabCardMuteBtn",
+        )
+        self.mute_btn.clicked.connect(lambda: self.mute_toggled.emit(self.tab.id))
+        self.mute_btn.setVisible(bool(is_audible or is_muted))
+
         self.close_btn = _make_emoji_btn("×", "Close tab", self)
         self.close_btn.clicked.connect(lambda: self.close_requested.emit(self.tab.id))
 
         layout.addLayout(text_col, stretch=1)
+        layout.addWidget(self.mute_btn)
         layout.addWidget(self.close_btn)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -99,6 +170,7 @@ class WorkspaceColumn(QFrame):
 
     tab_activated = Signal(int, int)
     tab_closed = Signal(int)
+    tab_mute_toggled = Signal(int)
     tab_dropped = Signal(int, int, int)
     new_tab_requested = Signal(int)
     hibernate_toggled = Signal(int)
@@ -108,6 +180,9 @@ class WorkspaceColumn(QFrame):
         self,
         item: WorkspaceOverviewItem,
         parent: QWidget | None = None,
+        *,
+        thumbnail_provider: Callable[[int], bytes | None] | None = None,
+        audio_state_provider: Callable[[int], tuple[bool, bool]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.workspace = item.workspace
@@ -164,10 +239,8 @@ class WorkspaceColumn(QFrame):
             fav_row.setContentsMargins(0, 0, 0, 0)
             fav_row.setSpacing(6)
             for fav in item.favorites:
-                chip = QPushButton(f"{fav.icon_emoji} {fav.title}", self)
-                chip.setProperty("class", "FavoriteChip")
-                chip.setToolTip(fav.url)
-                chip.setCursor(Qt.CursorShape.PointingHandCursor)
+                chip = QPushButton(self)
+                _configure_favorite_chip(chip, fav)
                 chip.clicked.connect(
                     lambda _c=False, wid=self.workspace.id, u=fav.url: self.favorite_clicked.emit(
                         wid, u
@@ -184,9 +257,19 @@ class WorkspaceColumn(QFrame):
 
         self._cards: list[TabCard] = []
         for tab in item.tabs:
-            card = TabCard(tab, self._cards_container)
+            thumb_bytes = thumbnail_provider(tab.id) if thumbnail_provider is not None else None
+            audio_state = (
+                audio_state_provider(tab.id) if audio_state_provider is not None else (False, False)
+            )
+            card = TabCard(
+                tab,
+                self._cards_container,
+                thumb_bytes=thumb_bytes,
+                audio_state=audio_state,
+            )
             card.activated.connect(self.tab_activated)
             card.close_requested.connect(self.tab_closed)
+            card.mute_toggled.connect(self.tab_mute_toggled)
             self._cards_layout.addWidget(card)
             self._cards.append(card)
         self._cards_layout.addStretch(1)
@@ -287,6 +370,7 @@ class OverviewPage(QWidget):
     favorite_open_requested = Signal(object, str)
     new_tab_requested = Signal(int)
     close_tab_requested = Signal(int)
+    mute_tab_requested = Signal(int)
     hibernate_toggled = Signal(int)
     new_ephemeral_requested = Signal()
     new_workspace_requested = Signal(str)
@@ -300,15 +384,19 @@ class OverviewPage(QWidget):
         parent: QWidget | None = None,
         *,
         web_memory_service: WebMemoryService | None = None,
+        thumbnail_provider: Callable[[int], bytes | None] | None = None,
+        audio_state_provider: Callable[[int], tuple[bool, bool]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.service = service
         self.web_memory_service = web_memory_service
+        self.thumbnail_provider = thumbnail_provider
+        self.audio_state_provider = audio_state_provider
         self.setObjectName("OverviewPage")
         self._shelf_collapsed: bool = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 52, 18, 16)
+        root.setContentsMargins(18, 36, 18, 16)
         root.setSpacing(12)
 
         # Zone 1: Command & Filter Bar
@@ -449,10 +537,8 @@ class OverviewPage(QWidget):
         lbl.setProperty("class", "MutedLabel")
         self._global_fav_layout.addWidget(lbl)
         for fav in result.global_favorites:
-            chip = QPushButton(f"{fav.icon_emoji} {fav.title}", self._global_fav_dock)
-            chip.setProperty("class", "FavoriteChip")
-            chip.setToolTip(fav.url)
-            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip = QPushButton(self._global_fav_dock)
+            _configure_favorite_chip(chip, fav)
             chip.clicked.connect(
                 lambda _c=False, u=fav.url: self.favorite_open_requested.emit(None, u)
             )
@@ -462,9 +548,15 @@ class OverviewPage(QWidget):
         # Zone 3: Persistent Workspace Columns
         self._clear_layout(self._columns_layout)
         for item in result.persistent_workspaces:
-            col = WorkspaceColumn(item, self._columns_host)
+            col = WorkspaceColumn(
+                item,
+                self._columns_host,
+                thumbnail_provider=self.thumbnail_provider,
+                audio_state_provider=self.audio_state_provider,
+            )
             col.tab_activated.connect(self.tab_selected)
             col.tab_closed.connect(self.close_tab_requested)
+            col.tab_mute_toggled.connect(self.mute_tab_requested)
             col.tab_dropped.connect(self._handle_tab_drop)
             col.new_tab_requested.connect(self.new_tab_requested)
             col.hibernate_toggled.connect(self.hibernate_toggled)

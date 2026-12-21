@@ -26,7 +26,7 @@ def test_pragmas_and_idempotent_migrations(tmp_path: Path) -> None:
         first_applied = apply_migrations(db)
         second_applied = apply_migrations(db)
 
-        assert first_applied == [1, 2, 3]
+        assert first_applied == [1, 2, 3, 4, 5, 6, 7, 8, 9]
         assert second_applied == []
 
         conn = db.connection
@@ -50,6 +50,11 @@ def test_pragmas_and_idempotent_migrations(tmp_path: Path) -> None:
             "web_memory_fts",
             "memory_exclusions",
             "redaction_rules",
+            "app_settings",
+            "site_permissions",
+            "downloads",
+            "adblock_domains",
+            "adblock_bypasses",
         } <= tables
         oauth_cnt = conn.execute(
             "SELECT COUNT(*) FROM shield_rules WHERE rule_kind = 'oauth_allowlist'"

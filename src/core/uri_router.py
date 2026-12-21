@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit
 
 ALLOWED_TARGET_SCHEMES: frozenset[str] = frozenset({"http", "https", "about", "file"})
 
@@ -16,6 +16,28 @@ class OpenUrlRequest:
     url: str
     workspace: str | None = None
     ephemeral: bool = False
+
+
+def is_safe_external_url(url: str) -> bool:
+    """Return True strictly for http/https URLs with a non-empty hostname."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return False
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in ("http", "https") and bool((parsed.hostname or "").strip())
+
+
+def build_google_search_url(query: str, max_chars: int = 500) -> str:
+    """Normalize, truncate, and encode a highlighted text query into a Google Search URL."""
+    collapsed = " ".join((query or "").replace("\u2029", " ").split())
+    if max_chars > 0 and len(collapsed) > max_chars:
+        collapsed = collapsed[:max_chars].strip()
+    if not collapsed:
+        raise ValueError("Search query cannot be empty")
+    return f"https://www.google.com/search?q={quote_plus(collapsed)}"
 
 
 def validate_target_url(raw_url: str) -> str:

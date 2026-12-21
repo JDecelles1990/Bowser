@@ -25,10 +25,10 @@ if ($InstallPyInstaller) {
     Write-Host "[1/3] Installing build dependencies (.[build]) into .venv..." -ForegroundColor Cyan
     $uvCmd = Get-Command 'uv' -ErrorAction SilentlyContinue
     if ($uvCmd) {
-        & $uvCmd.Source pip install --python $VenvPython "$RepoRoot[build]"
+        & $uvCmd.Source pip install --python $VenvPython -e "$RepoRoot[build]"
     }
     else {
-        & $VenvPython -m pip install "$RepoRoot[build]"
+        & $VenvPython -m pip install -e "$RepoRoot[build]"
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to install .[build] dependencies (exit code $LASTEXITCODE)."

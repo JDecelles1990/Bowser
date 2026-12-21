@@ -41,6 +41,10 @@ def test_ollama_actions_static_system_prompts_and_contracts() -> None:
         "translate_en_fr",
         "extract_markdown_table",
         "vision_triage",
+        "explain_selection",
+        "translate_fr_to_en",
+        "translate_en_to_fr",
+        "explain_and_translate",
     ]
 
     # System prompt must be 100% static across varying dynamic inputs (KV cache reuse)
@@ -65,11 +69,12 @@ def test_ollama_actions_static_system_prompts_and_contracts() -> None:
     # Context-menu selection routing
     assert select_context_menu_actions("") == ("summarize_page", "vision_triage")
     assert select_context_menu_actions("NullReferenceException") == (
+        "explain_selection",
+        "translate_fr_to_en",
+        "translate_en_to_fr",
+        "explain_and_translate",
         "explain_error",
-        "translate_en_fr",
         "extract_markdown_table",
-        "summarize_page",
-        "vision_triage",
     )
 
 

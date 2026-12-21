@@ -13,6 +13,7 @@ class BowserUrlRequestInterceptor(QWebEngineUrlRequestInterceptor):
 
     # Connected to MainWindow using Qt.ConnectionType.QueuedConnection.
     request_blocked = Signal(str, str, str)
+    ad_blocked = Signal(str)
 
     def __init__(self, policy: ShieldPolicy, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -24,10 +25,19 @@ class BowserUrlRequestInterceptor(QWebEngineUrlRequestInterceptor):
         is_main_frame = (
             info.resourceType() == QWebEngineUrlRequestInfo.ResourceType.ResourceTypeMainFrame
         )
-        decision = self._policy.evaluate(url, method, is_main_frame=is_main_frame)
+        first_party_host = info.firstPartyUrl().host() if not is_main_frame else ""
+        decision = self._policy.evaluate(
+            url,
+            method,
+            is_main_frame=is_main_frame,
+            first_party_host=first_party_host,
+        )
 
         if decision.action == "block":
             info.block(True)
-            self.request_blocked.emit(decision.hostname, decision.method, decision.url)
+            if decision.reason == "adblock":
+                self.ad_blocked.emit(first_party_host or decision.hostname)
+            else:
+                self.request_blocked.emit(decision.hostname, decision.method, decision.url)
         elif decision.action == "redirect" and decision.scrubbed_url:
             info.redirect(QUrl(decision.scrubbed_url))
