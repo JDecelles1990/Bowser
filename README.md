@@ -1,6 +1,70 @@
-# Bowser
+# Bowser 🔥
+
+<p align="center">
+  <strong>Local-first, chromeless Windows 11 desktop browser in a Dark Neon Glass aesthetic.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11+-00E5FF?style=flat-square&logo=python&logoColor=white&labelColor=0B0E17" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/PySide6-QtWebEngine-41CD52?style=flat-square&logo=qt&logoColor=white&labelColor=0B0E17" alt="PySide6 QtWebEngine" />
+  <img src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5-A855F7?style=flat-square&logo=sqlite&logoColor=white&labelColor=0B0E17" alt="SQLite WAL + FTS5" />
+  <img src="https://img.shields.io/badge/Windows-11-38BDF8?style=flat-square&logo=windows&logoColor=white&labelColor=0B0E17" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/Local--First-Privacy%20%26%20Ollama-22C55E?style=flat-square&labelColor=0B0E17" alt="Local-First" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="Bowser Focus Canvas with Top Glass Pill and Paired Right Side Panel" width="100%" />
+</p>
+
+<p align="center">
+  <em>Focus Canvas displaying a live Chromium page alongside the hover-revealed Top Glass Pill, docked Mobile Side Panel, and persistently accessible Right Sidebar Rail.</em>
+</p>
 
 Local-first, chromeless Windows 11 desktop browser built with Python 3.11+, PySide6 (`QtWebEngineWidgets` + `QtWebEngineCore`), and SQLite (`WAL` + `FTS5`) in a **Dark Neon Glass** aesthetic.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/overview.png" alt="Workspaces and Tabs Overview" width="100%" />
+      <br />
+      <b>Workspaces &amp; Tabs Overview (<code>Alt+O</code>)</b>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/spotlight_favorites.png" alt="Spotlight URL Bar and Pinned Favorites" width="100%" />
+      <br />
+      <b>Spotlight URL Bar &amp; Pinned Favorites (<code>Ctrl+L</code>)</b>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/left_tab_rail.png" alt="Left-Edge Hover Tab Rail and Preview Card" width="100%" />
+      <br />
+      <b>Left-Edge Hover Tab Rail &amp; Preview Card</b>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/ai_selection_popover.png" alt="Selection Quick-Pill and Local Ollama AI Popover" width="100%" />
+      <br />
+      <b>Selection Quick-Pill &amp; Local Ollama AI Popover</b>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/bubble_hover_card.png" alt="Floating Favicon Bubble and Hover Card" width="100%" />
+      <br />
+      <b>Floating Favicon Bubble (<code>Alt+B</code>) &amp; Hover Card</b>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/settings_page.png" alt="Native Dark Neon Glass Settings Page" width="100%" />
+      <br />
+      <b>Native Dark Neon Glass Settings (<code>Ctrl+,</code>)</b>
+    </td>
+  </tr>
+</table>
+
+> Regenerate all showcase screenshots locally against an isolated temp profile and localhost demo server with:
+> `.\.venv\Scripts\python.exe scripts\capture_screenshots.py`
 
 ## Running Bowser
 
